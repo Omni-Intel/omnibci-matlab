@@ -29,7 +29,7 @@ after a startup settling interval; wire fields and units are unchanged. Before a
 timing experiment, acquire uninterrupted for at least one second and verify the
 firmware clock diagnostic `ready=1`. This is a monotonic, ADC-referenced timebase;
 it makes no UTC or host-clock accuracy claim. See the firmware
-[TIMING.md](https://github.com/Omni-Intel/omnibci-firmware-stm32/blob/main/stm32/TIMING.md).
+[TIMING.md](https://github.com/Omni-Intel/omnibci-fw-stm32/blob/main/stm32/TIMING.md).
 
 Read the diagnostic through the separate DFU CDC port (`mcumgr stat clock`), not through `Board`. This binding has no clock-readiness query; elapsed host time alone does not prove `ready=1`.
 
@@ -77,4 +77,4 @@ MATLAB. Local evidence: `D:/workspace/trigger-validation/cc-bindings`.
 
 The [SDK 0.3.1 validation record](DEVELOPMENT.md#sdk-升级验证) covers short USB and BLE acquisition on commit `54fbad4`. The [SDK 0.5.1 validation](DEVELOPMENT.md#验证) covers offline tests, including trigger timestamps and invalid-port handling. Physical trigger dispatch was not repeated for either revision.
 
-The local raw-evidence path above is not a downloadable archive. Related device-side protocol and trigger test summaries are retained in the firmware [validation index](https://github.com/Omni-Intel/omnibci-firmware-stm32/blob/a20876d6131ecbf51e4eda595f92f866303d99cf/docs/validation/README.md); those records cover their listed images and are not a substitute for the binding-specific acceptance run.
+The local raw-evidence path above is not a downloadable archive. Related device-side protocol and trigger test summaries are retained in the firmware [validation index](https://github.com/Omni-Intel/omnibci-fw-stm32/blob/a20876d6131ecbf51e4eda595f92f866303d99cf/docs/validation/README.md); those records cover their listed images and are not a substitute for the binding-specific acceptance run.
