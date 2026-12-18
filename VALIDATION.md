@@ -1,0 +1,32 @@
+# MATLAB 验证记录
+
+各项结果仅适用于列出的构建和测试条件。核对已安装的绑定与 SDK 提交时，运行 `omnibci.Board.version()`。
+
+## 构建与离线检查
+
+[发布包 v0.3.0](https://github.com/Omni-Intel/omnibci-matlab/releases/tag/v0.3.0) 覆盖 Windows x64、Linux x64、macOS x64 和 macOS arm64 的 MEX 构建。以下离线检查仅覆盖 Windows。
+
+SDK 0.5.1（`c5be885d801611ca82d093ea43baaf47e5790910`）的 MEX 已针对 Windows MATLAB R2023a 重新构建。9 项 Rust 单元测试、严格 Clippy 以及 MATLAB 的 `test_offline`、`test_stm32_offline`、`test_trigger_controller` 和 `test_trigger_timing` 均通过。本轮验证未连接设备。
+
+## USB 与 BLE 短时采集
+
+2026-10-29，Windows MATLAB R2023a，绑定源码版本 0.2.1，SDK 0.3.1（`54fbad405c05bfef813f7acb323e5f0c73153092`）。以下结果来自该源码构建，不能据此推断同版本预编译包提供 STM32 接口。
+
+Windows R2023a MEX 重新构建成功；27 个原生 Rust 测试、`cargo fmt --check` 与严格 Clippy 通过。重新构建后 `test_offline`、`test_stm32_offline`、`test_trigger_controller` 和 `test_trigger_timing` 通过，运行时版本为 SDK 0.3.1，revision 与子模块一致。独立进程的 `test_installation` 通过；Windows ZIP 构建后解压到独立目录，包内 MEX 的 selftest 与版本核对通过。固定 SDK 的 176 个单元测试和 10 个集成测试通过。
+
+SDK 0.3.1 的 MEX 在 STM32 32.3.0 USB 32 导与 ESP32 dual-stack_v0.25.4 USB 8 导分别完成连接、配置确认、至少 250 个样本读取、通道形状检查、停止和关闭；STM32 同时检查每样本 12 字节状态。另外，ESP32 0.26.1 和 STM32 32.3.0 / E73 0.6.0 的 BLE 采集与立即清除 MEX 测试通过，进程正常退出。该短时验证不覆盖阻抗激励、触发器、掉线恢复或长时稳定性，也不代表 Linux/macOS 验收。
+
+## Windows BLE 连接与退出
+
+此记录未注明 SDK 提交。复验中出现一次 Windows ESP32 Not connected 连接错误；该进程正常以错误码退出。随后在新进程中重跑 ESP32 与 E73 的采集和立即清除 MEX 测试均通过，并确认进程退出码为 0。该记录保留连接瞬态限制，不将单次重试通过视为长时稳定性验收。
+
+## STM32 触发验收
+
+2026-10-21，STM32 32.2.3、E73 0.5.1、SDK `aa9ab512ecf6243646fbbb23e9432e3c79eac1ec`。USB 和 BLE 各收到 1,000/1,000 个事件，EEG 缺口、CRC 错误和源时间与锚点不匹配次数均为零。
+
+| 链路 | MATLAB 发送耗时 | 实际平均发送速率 |
+| --- | --- | --- |
+| USB | 3.917 秒 | 约 255 次/秒 |
+| BLE | 3.351 秒 | 约 298 次/秒 |
+
+目标为每秒 300 次，结果不构成 MATLAB 硬实时调度保证。未测 ESB Dongle 或 Linux/macOS 实机。上述 SDK 0.3.1 和 0.5.1 验证均未重跑物理触发测试。[固件验证索引](https://github.com/Omni-Intel/omnibci-fw-stm32/blob/a20876d6131ecbf51e4eda595f92f866303d99cf/docs/validation/README.md) 记录了设备侧测试的版本与范围。
