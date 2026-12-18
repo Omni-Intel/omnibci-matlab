@@ -10,9 +10,9 @@ classdef Board < handle
     %     "esp32" - Eight-channel ADS1299, USB CDC or reliable BLE. Default.
     %     "stm32" - 32-channel STM32 V3 over board USB CDC or E73 BLE.
     %               Fixed SRB1; supports 250, 500 or 1000 Hz sample_rate_hz
-    %               (default 250 Hz) with compatible firmware. Current firmware
-    %               provides USB CDC and E73 BLE only; the ESB dongle and
-    %               dual-mode switching were removed. E73 BLE requires 2M TX/RX
+    %               (default 250 Hz) with compatible firmware. This binding
+    %               has no ESB dongle endpoint. Use board USB for 500 or
+    %               1000 Hz streaming. E73 BLE requires 2M TX/RX
     %               and MTU >= 153. No automatic reconnect.
     %               See TRIGGER.md for tested scope and remaining platform limits.
     %
