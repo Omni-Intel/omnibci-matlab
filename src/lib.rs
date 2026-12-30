@@ -9,9 +9,13 @@ mod trigger;
 use omnibci_sdk::{
     ADS_CHANNELS, SDK_VERSION,
     acquisition::SampleDecoder,
-    device_control::frontend,
+    device_control::{bridge::BridgeBoards, frontend},
+    montage::{
+        DeviceTopology, MontageSelection, MontageSpec, MontageState, MontageSummary,
+        ResolvedMontage, SignalKind, get_montage, list_montages, parse_and_validate_toml,
+    },
     protocol::FrontendConfig,
-    session::{Device, Samples, discover_ble, serial_ports},
+    session::{Device, MontagedSamples, Samples, discover_ble, serial_ports},
     stm32::Configuration as Stm32Configuration,
     transport::{ComponentFirmware, DeviceMetadata},
 };
@@ -21,7 +25,7 @@ use std::{
     collections::HashMap,
     ffi::{CStr, CString, c_char},
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -29,7 +33,7 @@ use std::{
 mod mex;
 
 /// SDK baseline compiled into the binding. Update together with the SDK submodule.
-const SDK_REVISION: &str = "c5be885d801611ca82d093ea43baaf47e5790910";
+const SDK_REVISION: &str = "4563496743f67b6c5a2bcf95dcc20f2b39147fe3";
 
 #[derive(Deserialize)]
 struct Request {
@@ -50,6 +54,22 @@ struct Request {
     bytes: Vec<u8>,
     #[serde(default)]
     gains: Option<[u8; ADS_CHANNELS]>,
+    #[serde(default)]
+    montage_id: Option<String>,
+    #[serde(default)]
+    toml: Option<String>,
+    #[serde(default)]
+    selection: Option<Value>,
+    #[serde(default)]
+    topology: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    physical_channel: Option<usize>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 /// ESP32 ADS1299 frontend configuration. `deny_unknown_fields` prevents
@@ -178,10 +198,28 @@ impl Backend {
             Self::Stm32(device) => device.close(timeout).map_err(|e| e.to_string()),
         }
     }
-    fn read(&mut self, timeout: Duration) -> Result<Samples, String> {
+    fn read_with_montage(&mut self, timeout: Duration) -> Result<MontagedSamples, String> {
         match self {
-            Self::Esp32(device) => device.read(timeout).map_err(|e| e.to_string()),
-            Self::Stm32(device) => device.read(timeout).map_err(|e| e.to_string()),
+            Self::Esp32(device) => device.read_with_montage(timeout).map_err(|e| e.to_string()),
+            Self::Stm32(device) => device.read_with_montage(timeout).map_err(|e| e.to_string()),
+        }
+    }
+    fn available_montages(&self) -> Vec<MontageSummary> {
+        match self {
+            Self::Esp32(device) => device.available_montages(),
+            Self::Stm32(device) => device.available_montages(),
+        }
+    }
+    fn montage(&self) -> Arc<ResolvedMontage> {
+        match self {
+            Self::Esp32(device) => device.montage(),
+            Self::Stm32(device) => device.montage(),
+        }
+    }
+    fn set_montage(&mut self, selection: MontageSelection) -> Result<Arc<ResolvedMontage>, String> {
+        match self {
+            Self::Esp32(device) => device.set_montage(selection).map_err(|e| e.to_string()),
+            Self::Stm32(device) => device.set_montage(selection).map_err(|e| e.to_string()),
         }
     }
     fn configure(&mut self, config: Value, timeout: Duration) -> Result<(), String> {
@@ -315,6 +353,116 @@ fn metadata_json(metadata: DeviceMetadata) -> Value {
     })
 }
 
+fn parse_signal_kind(kind: &str) -> Result<SignalKind, String> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "eeg" => Ok(SignalKind::Eeg),
+        "eog" => Ok(SignalKind::Eog),
+        "emg" => Ok(SignalKind::Emg),
+        "ecg" => Ok(SignalKind::Ecg),
+        "aux" => Ok(SignalKind::Aux),
+        "bipolar" => Ok(SignalKind::Bipolar),
+        "nc" => Ok(SignalKind::Nc),
+        "unknown" => Ok(SignalKind::Unknown),
+        other => Err(format!("unknown signal kind: {other}")),
+    }
+}
+
+fn resolve_topology(
+    topology: Option<&str>,
+    device_type: Option<&str>,
+) -> Result<DeviceTopology, String> {
+    let key = topology.or(device_type).unwrap_or("stm32");
+    match key.trim().to_ascii_lowercase().as_str() {
+        "stm32" => Ok(DeviceTopology::stm32()),
+        "e73_ble_32" => Ok(DeviceTopology::e73_ble_32()),
+        "esp32" => Ok(DeviceTopology::esp32()),
+        "emg" | "emg_8ch" => Ok(DeviceTopology::emg_8ch()),
+        "bridge64_port_a" => Ok(DeviceTopology::bridge64(BridgeBoards::A)),
+        "bridge64_port_b" => Ok(DeviceTopology::bridge64(BridgeBoards::B)),
+        "bridge64_both" => Ok(DeviceTopology::bridge64(BridgeBoards::Both)),
+        other => Err(format!("unknown topology: {other}")),
+    }
+}
+
+fn parse_montage_selection(
+    selection: Option<Value>,
+    montage_id: Option<String>,
+    toml: Option<String>,
+) -> Result<MontageSelection, String> {
+    if let Some(text) = toml {
+        let spec = parse_and_validate_toml(&text).map_err(|e| e.to_string())?;
+        return Ok(MontageSelection::Spec(spec));
+    }
+    if let Some(id) = montage_id {
+        return Ok(MontageSelection::Id(id));
+    }
+    match selection {
+        Some(Value::String(id)) => Ok(MontageSelection::Id(id)),
+        Some(Value::Object(map)) => {
+            if let Some(text) = map.get("toml").and_then(Value::as_str) {
+                let spec = parse_and_validate_toml(text).map_err(|e| e.to_string())?;
+                return Ok(MontageSelection::Spec(spec));
+            }
+            if let Some(id) = map
+                .get("montage_id")
+                .or_else(|| map.get("id"))
+                .and_then(Value::as_str)
+            {
+                return Ok(MontageSelection::Id(id.to_owned()));
+            }
+            let spec: MontageSpec = serde_json::from_value(Value::Object(map))
+                .map_err(|e| format!("invalid montage specification: {e}"))?;
+            Ok(MontageSelection::Spec(spec))
+        }
+        Some(_) => Err("selection must be a montage ID string or specification object".into()),
+        None => Err("selection, montage_id, or toml is required".into()),
+    }
+}
+
+fn resolved_montage_json(montage: &ResolvedMontage) -> Value {
+    let channels: Vec<Value> = montage
+        .channels
+        .iter()
+        .map(|ch| {
+            json!({
+                "column": ch.index + 1,
+                "Index0": ch.index,
+                "physical_channel": ch.physical_channel,
+                "physical_name": ch.physical_name,
+                "name": ch.name,
+                "electrode": ch.electrode,
+                "kind": ch.kind.label(),
+                "position": ch.position.map(|p| json!([p.x, p.y])),
+                "ref_electrode": ch.ref_electrode,
+                "wiring": ch.wiring,
+                "mapped": ch.mapped,
+                "bdf_label": ch.bdf_label,
+            })
+        })
+        .collect();
+    let channel_names: Vec<&str> = montage.channels.iter().map(|c| c.name.as_str()).collect();
+    let physical_channel_names: Vec<&str> = montage
+        .channels
+        .iter()
+        .map(|c| c.physical_name.as_str())
+        .collect();
+    let display_order: Vec<usize> = montage.display_order.iter().map(|i| i + 1).collect();
+    json!({
+        "id": montage.id,
+        "name": montage.name,
+        "origin": montage.origin,
+        "selection_origin": montage.selection_origin,
+        "revision": montage.revision,
+        "description": montage.description,
+        "markers": montage.markers,
+        "channels": channels,
+        "channel_names": channel_names,
+        "physical_channel_names": physical_channel_names,
+        "display_order": display_order,
+        "display_order_index0": montage.display_order,
+    })
+}
+
 /// MATLAB receives integer counters as decimal strings so jsondecode cannot
 /// round values above 2^53. Non-finite STM32 microvolt values become 0 here and
 /// are restored to NaN by normalizeBatch for rows marked invalid.
@@ -322,6 +470,7 @@ fn samples_json(
     samples: &Samples,
     channel_count: usize,
     status_bytes: usize,
+    montage: Option<&ResolvedMontage>,
 ) -> Result<Value, String> {
     if samples.sample_indices.len() != samples.frames.len() {
         return Err("unexpected device sample index shape".into());
@@ -364,7 +513,7 @@ fn samples_json(
         .iter()
         .map(|frame| frame.status.as_slice())
         .collect();
-    Ok(json!({
+    let mut payload = json!({
         "eeg_uv": eeg_uv,
         "raw_counts": raw_counts,
         "sequence": samples.frames.iter().map(|frame| frame.sequence).collect::<Vec<_>>(),
@@ -379,7 +528,11 @@ fn samples_json(
         "received_age_s": samples.received_at.elapsed().as_secs_f64(),
         "channel_count": channel_count,
         "status_bytes": status_bytes
-    }))
+    });
+    if let Some(montage) = montage {
+        payload["montage"] = resolved_montage_json(montage);
+    }
+    Ok(payload)
 }
 
 fn execute(req: Request) -> Result<Value, String> {
@@ -504,7 +657,48 @@ fn execute(req: Request) -> Result<Value, String> {
                 "status_bytes": 3
             }))
         }
-        "snapshot" | "start" | "stop" | "configure" | "read" | "close" => {
+        "list_montages" => serde_json::to_value(list_montages()).map_err(|e| e.to_string()),
+        "get_montage" => {
+            let id = req.montage_id.ok_or("montage_id is required")?;
+            let spec = get_montage(&id).ok_or_else(|| format!("unknown montage: {id}"))?;
+            serde_json::to_value(spec).map_err(|e| e.to_string())
+        }
+        "parse_montage_toml" => {
+            let text = req.toml.ok_or("toml is required")?;
+            let spec = parse_and_validate_toml(&text).map_err(|e| e.to_string())?;
+            serde_json::to_value(spec).map_err(|e| e.to_string())
+        }
+        "resolve_montage" => {
+            let topology = resolve_topology(req.topology.as_deref(), req.device_type.as_deref())?;
+            let selection = parse_montage_selection(req.selection, req.montage_id, req.toml)?;
+            let mut state = MontageState::new(topology);
+            let resolved = state.set_montage(selection).map_err(|e| e.to_string())?;
+            Ok(resolved_montage_json(&resolved))
+        }
+        "montage_channel_index" => {
+            let query = req.query.or(req.name).ok_or("query is required")?;
+            let topology = resolve_topology(req.topology.as_deref(), req.device_type.as_deref())?;
+            let selection = parse_montage_selection(req.selection, req.montage_id, req.toml)?;
+            let mut state = MontageState::new(topology);
+            let resolved = state.set_montage(selection).map_err(|e| e.to_string())?;
+            let idx = resolved.channel_index(&query).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "column": idx + 1,
+                "Index0": idx
+            }))
+        }
+        "snapshot"
+        | "start"
+        | "stop"
+        | "configure"
+        | "read"
+        | "close"
+        | "available_montages"
+        | "get_active_montage"
+        | "set_montage"
+        | "channel_index"
+        | "channel_index_by_physical"
+        | "indices_by_kind" => {
             let mut state = registry().lock().map_err(|e| e.to_string())?;
             let device = state
                 .devices
@@ -526,16 +720,63 @@ fn execute(req: Request) -> Result<Value, String> {
                     Ok(json!(true))
                 }
                 "read" => {
-                    let batch = device.read(duration(req.timeout, 2.0)?)?;
+                    let batch = device.read_with_montage(duration(req.timeout, 2.0)?)?;
                     let channel_count = device.channel_count();
                     let status_bytes = device.status_bytes();
-                    samples_json(&batch, channel_count, status_bytes)
+                    samples_json(
+                        &batch.samples,
+                        channel_count,
+                        status_bytes,
+                        Some(&batch.montage),
+                    )
                 }
                 "close" => {
                     // Remove only after successful close; a timed-out session can be retried.
                     device.close(duration(req.timeout, 20.0)?)?;
                     state.devices.remove(&req.handle);
                     Ok(json!(true))
+                }
+                "available_montages" => {
+                    serde_json::to_value(device.available_montages()).map_err(|e| e.to_string())
+                }
+                "get_active_montage" => Ok(resolved_montage_json(&device.montage())),
+                "set_montage" => {
+                    let selection =
+                        parse_montage_selection(req.selection, req.montage_id, req.toml)?;
+                    let resolved = device.set_montage(selection)?;
+                    Ok(resolved_montage_json(&resolved))
+                }
+                "channel_index" => {
+                    let query = req.name.or(req.query).ok_or("name or query is required")?;
+                    let idx = device
+                        .montage()
+                        .channel_index(&query)
+                        .map_err(|e| e.to_string())?;
+                    Ok(json!({
+                        "column": idx + 1,
+                        "Index0": idx
+                    }))
+                }
+                "channel_index_by_physical" => {
+                    let ch = req.physical_channel.ok_or("physical_channel is required")?;
+                    let idx = device
+                        .montage()
+                        .channel_index_by_physical(ch)
+                        .map_err(|e| e.to_string())?;
+                    Ok(json!({
+                        "column": idx + 1,
+                        "Index0": idx
+                    }))
+                }
+                "indices_by_kind" => {
+                    let kind_str = req.kind.ok_or("kind is required")?;
+                    let kind = parse_signal_kind(&kind_str)?;
+                    let idxs = device.montage().indices_by_kind(kind);
+                    let columns: Vec<usize> = idxs.iter().map(|i| i + 1).collect();
+                    Ok(json!({
+                        "columns": columns,
+                        "Index0": idxs
+                    }))
                 }
                 _ => unreachable!(),
             }
@@ -784,7 +1025,7 @@ mod tests {
 
     #[test]
     fn stm32_samples_expose_32_channels_twelve_status_bytes_and_decimal_counters() {
-        let value = samples_json(&stm32_samples(), 32, 12).unwrap();
+        let value = samples_json(&stm32_samples(), 32, 12, None).unwrap();
         assert_eq!(value["channel_count"].as_u64(), Some(32));
         assert_eq!(value["status_bytes"].as_u64(), Some(12));
         assert_eq!(value["status"][0].as_array().unwrap().len(), 12);
@@ -803,7 +1044,7 @@ mod tests {
         samples.sample_indices.push(8);
         samples.frames[0].status[11] = 1;
         samples.frames[1].status[11] = 2;
-        let value = samples_json(&samples, 32, 12).unwrap();
+        let value = samples_json(&samples, 32, 12, None).unwrap();
         assert_eq!(value["status"].as_array().unwrap().len(), 2);
         assert_eq!(value["status"][0].as_array().unwrap().len(), 12);
         assert_eq!(value["status"][0][11].as_u64(), Some(1));
@@ -816,7 +1057,7 @@ mod tests {
             received_at: Instant::now(),
             sample_rate_hz: 250,
         };
-        let value = samples_json(&empty, 32, 12).unwrap();
+        let value = samples_json(&empty, 32, 12, None).unwrap();
         assert_eq!(value["channel_count"].as_u64(), Some(32));
         assert_eq!(value["status_bytes"].as_u64(), Some(12));
         assert_eq!(value["status"], json!([]));
@@ -827,12 +1068,251 @@ mod tests {
     fn samples_json_rejects_incomplete_status_payloads() {
         let mut samples = stm32_samples();
         samples.frames[0].status.truncate(3);
-        assert!(samples_json(&samples, 32, 12).is_err());
+        assert!(samples_json(&samples, 32, 12, None).is_err());
         let mut samples = stm32_samples();
         samples.frames[0].values_uv.truncate(8);
-        assert!(samples_json(&samples, 32, 12).is_err());
+        assert!(samples_json(&samples, 32, 12, None).is_err());
         let mut samples = stm32_samples();
         samples.frames[0].raw_counts = None;
-        assert!(samples_json(&samples, 32, 12).is_err());
+        assert!(samples_json(&samples, 32, 12, None).is_err());
+    }
+
+    #[test]
+    fn offline_montage_commands_cover_all_32_easycap_channels_and_1_based_indices() {
+        let list = call(json!({"command": "list_montages"}));
+        assert_eq!(list["ok"], true);
+        let ids: Vec<&str> = list["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"easycap-32ch-a71-20261125"));
+
+        let spec = call(json!({
+            "command": "get_montage",
+            "montage_id": "easycap-32ch-a71-20261125"
+        }));
+        assert_eq!(spec["ok"], true);
+        assert_eq!(spec["value"]["montage"]["id"], "easycap-32ch-a71-20261125");
+
+        let custom_toml = r#"
+[montage]
+schema = "omni_montage_v1"
+id = "custom-8ch"
+name = "Custom 8ch"
+[compatibility]
+channel_count = 8
+targets = ["esp32"]
+mapping_policy = "partial"
+[layout]
+channels = [
+    { ch = 1, electrode = "Fp1", kind = "EEG" },
+    { ch = 2, electrode = "Fp2", kind = "EEG" },
+]
+"#;
+        let parsed = call(json!({"command": "parse_montage_toml", "toml": custom_toml}));
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["value"]["montage"]["id"], "custom-8ch");
+
+        let resolved = call(json!({
+            "command": "resolve_montage",
+            "montage_id": "easycap-32ch-a71-20261125",
+            "topology": "stm32"
+        }));
+        assert_eq!(resolved["ok"], true);
+        let channels = resolved["value"]["channels"].as_array().unwrap();
+        assert_eq!(channels.len(), 32);
+
+        let expected = [
+            "FP2", "F4", "C4", "P4", "O2", "F8", "T8", "P8", "P7", "T7", "F7", "O1", "P3", "C3",
+            "F3", "FP1", "Cz", "IO", "FC2", "CP2", "FC6", "CP6", "FT10", "TP10", "TP9", "FT9",
+            "CP5", "FC5", "CP1", "FC1", "Pz", "Fz",
+        ];
+        for (idx0, name) in expected.iter().enumerate() {
+            let ch = &channels[idx0];
+            assert_eq!(ch["column"].as_u64(), Some((idx0 + 1) as u64));
+            assert_eq!(ch["Index0"].as_u64(), Some(idx0 as u64));
+            assert_eq!(ch["physical_channel"].as_u64(), Some((idx0 + 1) as u64));
+            assert_eq!(ch["name"].as_str(), Some(*name));
+            assert_eq!(ch["mapped"].as_bool(), Some(true));
+        }
+
+        let io = call(json!({
+            "command": "montage_channel_index",
+            "montage_id": "easycap-32ch-a71-20261125",
+            "topology": "stm32",
+            "query": "IO"
+        }));
+        assert_eq!(io["ok"], true);
+        assert_eq!(io["value"]["column"].as_u64(), Some(18));
+        assert_eq!(io["value"]["Index0"].as_u64(), Some(17));
+
+        let fp2 = call(json!({
+            "command": "montage_channel_index",
+            "montage_id": "easycap-32ch-a71-20261125",
+            "topology": "stm32",
+            "query": "FP2"
+        }));
+        assert_eq!(fp2["ok"], true);
+        assert_eq!(fp2["value"]["column"].as_u64(), Some(1));
+        assert_eq!(fp2["value"]["Index0"].as_u64(), Some(0));
+
+        let display_order = resolved["value"]["display_order"].as_array().unwrap();
+        let display_order0 = resolved["value"]["display_order_index0"]
+            .as_array()
+            .unwrap();
+        assert_eq!(display_order.len(), 32);
+        assert_eq!(display_order0.len(), 32);
+        for (one, zero) in display_order.iter().zip(display_order0.iter()) {
+            assert_eq!(one.as_u64().unwrap(), zero.as_u64().unwrap() + 1);
+        }
+    }
+
+    #[test]
+    fn simulated_stm32_session_montage_busy_rejection_and_tail_batch_isolation() {
+        use omnibci_sdk::transport::{Command, Event};
+
+        let device = stm32_session::Device::connect_with_driver(
+            Duration::from_secs(2),
+            |commands, events| {
+                std::thread::spawn(move || {
+                    events.send(Event::Connected("simulated".into())).unwrap();
+                    events
+                        .send(Event::Stm32Configured(Ok(Stm32Configuration::default())))
+                        .unwrap();
+                    let mut seq = 1u32;
+                    while let Ok(command) = commands.recv() {
+                        match command {
+                            Command::Write(b) if b == b"b" => {
+                                let _ = events.send(Event::Stm32Started(Ok(())));
+                                let mut pkt = vec![0u8; 128];
+                                pkt[..4].copy_from_slice(&[0xA5, 0x5A, 3, 1]);
+                                pkt[4..8].copy_from_slice(&seq.to_le_bytes());
+                                pkt[8..12].copy_from_slice(&12000u32.to_le_bytes());
+                                for i in [12, 15, 18, 21] {
+                                    pkt[i] = 0xC0;
+                                }
+                                pkt[24] = 3;
+                                pkt[125] = 4;
+                                let crc = omnibci_sdk::protocol::crc16_ccitt(&pkt[..126]);
+                                pkt[126..].copy_from_slice(&crc.to_le_bytes());
+                                seq += 1;
+                                let _ = events.send(Event::Bytes(pkt));
+                            }
+                            Command::StopAndDrain => {
+                                let _ = events.send(Event::Stm32Stopped(Ok(())));
+                            }
+                            Command::Disconnect | Command::Shutdown => {
+                                let _ = events.send(Event::Disconnected);
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+            },
+            None,
+        )
+        .unwrap();
+
+        let handle = {
+            let mut state = registry().lock().unwrap();
+            state.next += 1;
+            let handle = state.next;
+            state.devices.insert(handle, Backend::Stm32(device));
+            handle
+        };
+
+        // Available montages include raw and EasyCap 32ch.
+        let avail = call(json!({"command": "available_montages", "handle": handle}));
+        assert_eq!(avail["ok"], true);
+        let avail_ids: Vec<&str> = avail["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert!(avail_ids.contains(&"raw"));
+        assert!(avail_ids.contains(&"easycap-32ch-a71-20261125"));
+
+        // Set EasyCap montage while Ready.
+        let set_res = call(json!({
+            "command": "set_montage",
+            "handle": handle,
+            "selection": "easycap-32ch-a71-20261125"
+        }));
+        assert_eq!(set_res["ok"], true);
+        assert_eq!(set_res["value"]["id"], "easycap-32ch-a71-20261125");
+
+        let io = call(json!({
+            "command": "channel_index",
+            "handle": handle,
+            "name": "IO"
+        }));
+        assert_eq!(io["ok"], true);
+        assert_eq!(io["value"]["column"].as_u64(), Some(18));
+        assert_eq!(io["value"]["Index0"].as_u64(), Some(17));
+
+        let phys1 = call(json!({
+            "command": "channel_index_by_physical",
+            "handle": handle,
+            "physical_channel": 1
+        }));
+        assert_eq!(phys1["ok"], true);
+        assert_eq!(phys1["value"]["column"].as_u64(), Some(1));
+        assert_eq!(phys1["value"]["Index0"].as_u64(), Some(0));
+
+        let eog = call(json!({
+            "command": "indices_by_kind",
+            "handle": handle,
+            "kind": "EOG"
+        }));
+        assert_eq!(eog["ok"], true);
+        assert_eq!(eog["value"]["columns"], json!([18]));
+        assert_eq!(eog["value"]["Index0"], json!([17]));
+
+        // Start streaming; set_montage must be rejected while streaming.
+        assert_eq!(
+            call(json!({"command": "start", "handle": handle}))["ok"],
+            true
+        );
+        let busy = call(json!({
+            "command": "set_montage",
+            "handle": handle,
+            "selection": "raw"
+        }));
+        assert_eq!(busy["ok"], false);
+
+        // Stop while tail batch is still queued, then switch montage to raw.
+        assert_eq!(
+            call(json!({"command": "stop", "handle": handle}))["ok"],
+            true
+        );
+        let switched = call(json!({
+            "command": "set_montage",
+            "handle": handle,
+            "selection": "raw"
+        }));
+        assert_eq!(switched["ok"], true);
+        assert_eq!(switched["value"]["id"], "raw");
+
+        // Active montage is now raw, but the tail batch queued during EasyCap streaming
+        // retains its frozen EasyCap montage snapshot.
+        let active = call(json!({"command": "get_active_montage", "handle": handle}));
+        assert_eq!(active["ok"], true);
+        assert_eq!(active["value"]["id"], "raw");
+
+        let batch = call(json!({"command": "read", "handle": handle, "timeout": 1.0}));
+        assert_eq!(batch["ok"], true, "{batch}");
+        assert_eq!(batch["value"]["montage"]["id"], "easycap-32ch-a71-20261125");
+        assert_eq!(batch["value"]["montage"]["channels"][17]["name"], "IO");
+        assert_eq!(batch["value"]["montage"]["channels"][17]["column"], 18);
+        assert_eq!(batch["value"]["montage"]["channels"][17]["Index0"], 17);
+
+        assert_eq!(
+            call(json!({"command": "close", "handle": handle}))["ok"],
+            true
+        );
     }
 }

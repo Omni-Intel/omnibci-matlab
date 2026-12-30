@@ -35,6 +35,11 @@ assert(board.DeviceType == "stm32");
 disp(board.snapshot());
 disp(board.getConfig());
 
+% Select the built-in EasyCap 32-channel montage while Ready.
+montage = board.setMontage("easycap-32ch-a71-20261125");
+ioCol = montage.channelIndex("IO"); % 1-based MATLAB column index (18)
+fprintf('Active montage: %s (IO -> column %d)\n', montage.id, ioCol);
+
 % STM32 uses SRB1 and defaults to 250 Hz. With compatible firmware, read
 % the configuration with board.getConfig(), set sample_rate_hz to 500 or
 % 1000, and apply it with board.configure() while Ready.
@@ -46,8 +51,8 @@ for k = 1:10
         fprintf('empty batch; channel count %d, status bytes %d\n', ...
             batch.channel_count, batch.status_bytes);
     else
-        fprintf('%d samples x %d channels; first index %s\n', ...
-            count, batch.channel_count, string(batch.sample_indices(1)));
+        fprintf('%d samples x %d channels (%s); first index %s\n', ...
+            count, batch.channel_count, batch.montage.id, string(batch.sample_indices(1)));
     end
 end
 board.stop();

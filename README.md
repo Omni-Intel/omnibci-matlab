@@ -118,6 +118,24 @@ STM32 的 E73 BLE 路径要求实际 TX/RX 均为 2M、MTU 至少 153，并运�
 
 离线 USB 帧仍用 `omnibci.decodeFrames(uint8(bytes), gains)` 解码，该函数只支持 ESP32 八导协议；不完整尾帧不跨调用保留。STM32 V3 的离线解码不在本版 MATLAB API 内。
 
+## 电极导联映射（Montage）
+
+支持离线查询、解析与会话级导联映射（所有 MATLAB 列索引均为 1-based，同时保留 0-based `Index0` 字段）：
+
+```matlab
+% 离线解析 EasyCap 32 导电极映射
+montages = omnibci.listMontages();
+m = omnibci.resolveMontage("easycap-32ch-a71-20261125", "stm32");
+ioCol = m.channelIndex("IO");          % 18（1-based）
+eogCols = m.indicesByKind("EOG");      % [18]
+
+% 在线会话（Ready 状态切换，Streaming 期间拒绝修改）
+board.setMontage("easycap-32ch-a71-20261125");
+board.start();
+batch = board.read(2);
+ioSignal = batch.eeg_uv(:, batch.montage.channelIndex("IO"));
+```
+
 ## API 帮助
 
 ```matlab
@@ -127,6 +145,10 @@ help omnibci.Board.connect
 help omnibci.Board.configure
 help omnibci.Board.read
 help omnibci.Board.readTriggers
+help omnibci.Board.setMontage
+help omnibci.Montage
+help omnibci.listMontages
+help omnibci.resolveMontage
 help omnibci.TriggerController
 help omnibci.TriggerController.connect
 help omnibci.decodeFrames

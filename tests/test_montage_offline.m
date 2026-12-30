@@ -1,0 +1,58 @@
+function test_montage_offline()
+%TEST_MONTAGE_OFFLINE Offline checks for the OmniBCI electrode montage API.
+%   Verifies built-in montage listing, spec retrieval, TOML parsing,
+%   resolution onto STM32/ESP32 topologies, 1-based MATLAB column indices,
+%   explicit 0-based Index0 fields, and omnibci.Montage helper methods.
+
+montages = omnibci.listMontages();
+assert(~isempty(montages), 'Expected at least one built-in montage.');
+ids = string({montages.id});
+assert(any(ids == "easycap-32ch-a71-20261125"), ...
+    'Expected easycap-32ch-a71-20261125 in built-in montages.');
+
+spec = omnibci.getMontage("easycap-32ch-a71-20261125");
+assert(strcmp(spec.montage.id, 'easycap-32ch-a71-20261125'));
+
+m = omnibci.resolveMontage("easycap-32ch-a71-20261125", "stm32");
+assert(isa(m, 'omnibci.Montage'));
+assert(m.id == "easycap-32ch-a71-20261125");
+assert(numel(m.channels) == 32);
+assert(numel(m.channel_names) == 32);
+assert(numel(m.physical_channel_names) == 32);
+assert(numel(m.display_order) == 32);
+assert(isequal(m.display_order, m.display_order_index0 + 1));
+
+% Verify 1-based MATLAB indices and explicit 0-based Index0.
+assert(m.channelIndex("FP2") == 1);
+assert(m.channels(1).column == 1 && m.channels(1).Index0 == 0);
+assert(m.channelIndex("IO") == 18);
+assert(m.channels(18).column == 18 && m.channels(18).Index0 == 17);
+assert(m.channelIndexByPhysical(18) == 18);
+assert(isequal(m.indicesByKind("EOG"), 18));
+assert(numel(m.indicesByKind("EEG")) == 31);
+
+% Verify custom TOML parsing and resolution onto ESP32 8-channel topology.
+tomlText = sprintf([ ...
+    '[montage]\n' ...
+    'schema = "omni_montage_v1"\n' ...
+    'id = "custom-8ch"\n' ...
+    'name = "Custom 8ch"\n' ...
+    '[compatibility]\n' ...
+    'channel_count = 8\n' ...
+    'targets = ["esp32"]\n' ...
+    'mapping_policy = "partial"\n' ...
+    '[layout]\n' ...
+    'channels = [\n' ...
+    '  { ch = 1, electrode = "Fp1", kind = "EEG" },\n' ...
+    '  { ch = 2, electrode = "Fp2", kind = "EEG" }\n' ...
+    ']\n']);
+customSpec = omnibci.parseMontageToml(tomlText);
+assert(strcmp(customSpec.montage.id, 'custom-8ch'));
+mCustom = omnibci.resolveMontage(customSpec, "esp32");
+assert(isa(mCustom, 'omnibci.Montage'));
+assert(mCustom.channelIndex("Fp1") == 1);
+assert(mCustom.channelIndex("Fp2") == 2);
+assert(mCustom.channelIndex("CH3") == 3);
+
+fprintf('OmniBCI MATLAB montage offline checks passed.\n');
+end

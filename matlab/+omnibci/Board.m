@@ -31,6 +31,15 @@ classdef Board < handle
     %                 acknowledgement, ESP32 for streaming readiness.
     %     read      - Receive one variable-size sample batch.
     %     readTriggers - Drain available STM32 hardware events independently.
+    %     availableMontages - List montages compatible with this session.
+    %     setMontage - Select an active electrode montage while Ready.
+    %     montage    - Return the active omnibci.Montage snapshot.
+    %     channels   - Return the active montage's channel descriptor array.
+    %     channelNames - Return 1-by-N string array of active channel names.
+    %     physicalChannelNames - Return 1-by-N string array of physical names.
+    %     channelIndex - Return 1-based column index for a channel name.
+    %     channelIndexByPhysical - Return 1-based column index for CH number.
+    %     indicesByKind - Return 1-based column indices for a signal kind.
     %     stop      - Stop acquisition while preserving queued samples.
     %     close     - Close the connection and release native resources.
     %     delete    - Perform best-effort cleanup of the handle object.
@@ -389,6 +398,124 @@ classdef Board < handle
             % Nonblocking, 16384-event bounded queue; overflow raises an error.
             % Stop preserves events; successful start clears the previous generation.
             events = normalizeTriggers(native(struct('command','read_triggers','handle',obj.requireOpen())));
+        end
+        function montages = availableMontages(obj)
+            %AVAILABLEMONTAGES List montages compatible with this device session.
+            %   M = B.availableMontages() returns a struct array of montage
+            %   summaries starting with "raw" followed by compatible
+            %   built-in and registered custom montages.
+            %
+            %   See also omnibci.Board.setMontage, omnibci.Board.montage.
+            montages = native(struct('command', 'available_montages', 'handle', obj.requireOpen()));
+        end
+        function m = setMontage(obj, selection)
+            %SETMONTAGE Select an active electrode montage while Ready.
+            %   M = B.setMontage(SELECTION) applies SELECTION while the
+            %   board is Ready (rejected while Streaming) and returns the
+            %   resolved omnibci.Montage. SELECTION may be a montage ID
+            %   string ("raw", "auto", "easycap-32ch-a71-20261125"), a
+            %   parsed montage spec struct, or a struct with a 'toml' field.
+            %
+            %   Example:
+            %     m = b.setMontage("easycap-32ch-a71-20261125");
+            %     ioCol = m.channelIndex("IO"); % 18 (1-based)
+            %
+            %   See also omnibci.Board.montage, omnibci.Montage.
+            arguments
+                obj (1,1) omnibci.Board
+                selection
+            end
+            if isstring(selection) || ischar(selection)
+                sel = char(string(selection));
+            elseif isstruct(selection) && isscalar(selection)
+                sel = selection;
+            else
+                error('omnibci:Montage', ...
+                    'selection must be a montage ID string or scalar specification struct.');
+            end
+            raw = native(struct('command', 'set_montage', ...
+                'handle', obj.requireOpen(), ...
+                'selection', sel));
+            m = omnibci.Montage(raw);
+        end
+        function m = montage(obj)
+            %MONTAGE Return the session's currently active omnibci.Montage.
+            %   M = B.montage() returns an immutable omnibci.Montage value
+            %   object describing the active channel mapping.
+            %
+            %   See also omnibci.Board.setMontage, omnibci.Montage.
+            raw = native(struct('command', 'get_active_montage', 'handle', obj.requireOpen()));
+            m = omnibci.Montage(raw);
+        end
+        function ch = channels(obj)
+            %CHANNELS Return the active montage's resolved channel structs.
+            %   CH = B.channels() returns the 1-by-N struct array of
+            %   channel descriptors from the active montage.
+            %
+            %   See also omnibci.Board.montage, omnibci.Board.channelNames.
+            ch = obj.montage().channels;
+        end
+        function names = channelNames(obj)
+            %CHANNELNAMES Return the active montage's effective channel names.
+            %   NAMES = B.channelNames() returns a 1-by-N string array.
+            %
+            %   See also omnibci.Board.physicalChannelNames, omnibci.Board.montage.
+            names = obj.montage().channel_names;
+        end
+        function names = physicalChannelNames(obj)
+            %PHYSICALCHANNELNAMES Return the active montage's physical channel names.
+            %   NAMES = B.physicalChannelNames() returns a 1-by-N string
+            %   array (e.g. "CH1".."CH32").
+            %
+            %   See also omnibci.Board.channelNames, omnibci.Board.montage.
+            names = obj.montage().physical_channel_names;
+        end
+        function col = channelIndex(obj, name)
+            %CHANNELINDEX Return the 1-based MATLAB column index for NAME.
+            %   COL = B.channelIndex(NAME) resolves NAME against the active
+            %   montage and returns a 1-based double (e.g. "IO" -> 18,
+            %   "FP2" -> 1).
+            %
+            %   See also omnibci.Board.channelIndexByPhysical, omnibci.Montage.
+            arguments
+                obj (1,1) omnibci.Board
+                name (1,1) string
+            end
+            res = native(struct('command', 'channel_index', ...
+                'handle', obj.requireOpen(), ...
+                'name', char(name)));
+            col = double(res.column);
+        end
+        function col = channelIndexByPhysical(obj, ch)
+            %CHANNELINDEXBYPHYSICAL Return 1-based column index for physical channel CH.
+            %   COL = B.channelIndexByPhysical(CH) resolves 1-based
+            %   physical channel number CH against the active montage.
+            %
+            %   See also omnibci.Board.channelIndex, omnibci.Montage.
+            arguments
+                obj (1,1) omnibci.Board
+                ch (1,1) double {mustBePositive, mustBeInteger}
+            end
+            res = native(struct('command', 'channel_index_by_physical', ...
+                'handle', obj.requireOpen(), ...
+                'physical_channel', uint64(ch)));
+            col = double(res.column);
+        end
+        function cols = indicesByKind(obj, kind)
+            %INDICESBYKIND Return 1-based column indices matching signal KIND.
+            %   COLS = B.indicesByKind(KIND) returns a 1-by-K double row
+            %   vector of 1-based column indices for KIND (e.g. "EEG",
+            %   "EOG", "EMG").
+            %
+            %   See also omnibci.Board.channelIndex, omnibci.Montage.
+            arguments
+                obj (1,1) omnibci.Board
+                kind (1,1) string
+            end
+            res = native(struct('command', 'indices_by_kind', ...
+                'handle', obj.requireOpen(), ...
+                'kind', char(kind)));
+            cols = reshape(double(res.columns), 1, []);
         end
         function stop(obj, timeout)
             %STOP Stop acquisition while preserving queued samples.
