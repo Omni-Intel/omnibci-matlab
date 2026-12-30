@@ -100,14 +100,21 @@ classdef Montage
                 name (1,1) string
             end
             target = strtrim(name);
+            col = [];
             for k = 1:numel(obj.channels)
                 ch = obj.channels(k);
                 if strcmpi(string(ch.name), target) || ...
                         (~isempty(ch.electrode) && strcmpi(string(ch.electrode), target)) || ...
                         strcmpi(string(ch.physical_name), target)
+                    if ~isempty(col)
+                        error('omnibci:AmbiguousChannel', ...
+                            'Channel "%s" matches columns %d and %d.', name, col, ch.column);
+                    end
                     col = double(ch.column);
-                    return
                 end
+            end
+            if ~isempty(col)
+                return
             end
             error('omnibci:Montage', 'Channel "%s" not found in montage "%s".', name, obj.id);
         end

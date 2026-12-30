@@ -53,6 +53,15 @@ assert(isa(mCustom, 'omnibci.Montage'));
 assert(mCustom.channelIndex("Fp1") == 1);
 assert(mCustom.channelIndex("Fp2") == 2);
 assert(mCustom.channelIndex("CH3") == 3);
+conflict = omnibci.parseMontageToml(strrep(tomlText, 'Fp1', 'CH2'));
+ambiguous = omnibci.resolveMontage(conflict, "esp32");
+assert(ambiguous.channelIndexByPhysical(2) == 2);
+try
+    ambiguous.channelIndex(" ch2 ");
+    error('test:MissingError', 'Expected a cross-column collision.');
+catch err
+    assert(strcmp(err.identifier, 'omnibci:AmbiguousChannel'), err.message);
+end
 
 fprintf('OmniBCI MATLAB montage offline checks passed.\n');
 end
