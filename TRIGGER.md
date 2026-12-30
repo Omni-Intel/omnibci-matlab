@@ -29,7 +29,7 @@ after a startup settling interval; wire fields and units are unchanged. Before a
 timing experiment, acquire uninterrupted for at least one second and verify the
 firmware clock diagnostic `ready=1`. This is a monotonic, ADC-referenced timebase;
 it makes no UTC or host-clock accuracy claim. See the firmware
-[TIMING.md](https://github.com/Omni-Intel/omnibci-fw-stm32/blob/main/stm32/TIMING.md).
+[TIMING.md](https://github.com/Omni-Intel/omnibci-fw-eeg32/blob/main/stm32/TIMING.md).
 
 Read the diagnostic through the separate DFU CDC port (`mcumgr stat clock`), not through `Board`. This binding has no clock-readiness query; elapsed host time alone does not prove `ready=1`.
 

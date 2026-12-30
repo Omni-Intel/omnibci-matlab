@@ -29,4 +29,4 @@ SDK 0.3.1 的 MEX 在 STM32 32.3.0 USB 32 导与 ESP32 dual-stack_v0.25.4 USB 8 
 | USB | 3.917 秒 | 约 255 次/秒 |
 | BLE | 3.351 秒 | 约 298 次/秒 |
 
-目标为每秒 300 次，结果不构成 MATLAB 硬实时调度保证。未测 ESB Dongle 或 Linux/macOS 实机。上述 SDK 0.3.1 和 0.5.1 验证均未重跑物理触发测试。[固件验证索引](https://github.com/Omni-Intel/omnibci-fw-stm32/blob/a20876d6131ecbf51e4eda595f92f866303d99cf/docs/validation/README.md) 记录了设备侧测试的版本与范围。
+目标为每秒 300 次，结果不构成 MATLAB 硬实时调度保证。未测 ESB Dongle 或 Linux/macOS 实机。上述 SDK 0.3.1 和 0.5.1 验证均未重跑物理触发测试。[固件验证索引](https://github.com/Omni-Intel/omnibci-fw-eeg32/blob/a20876d6131ecbf51e4eda595f92f866303d99cf/docs/validation/README.md) 记录了设备侧测试的版本与范围。
