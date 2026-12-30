@@ -13,6 +13,13 @@ assert(any(ids == "easycap-32ch-a71-20261125"), ...
 spec = omnibci.getMontage("easycap-32ch-a71-20261125");
 assert(strcmp(spec.montage.id, 'easycap-32ch-a71-20261125'));
 
+fromSpec = omnibci.resolveMontage(spec, "stm32");
+assert(fromSpec.origin == "built_in" && fromSpec.channelIndex("IO") == 18);
+changed = spec;
+changed.montage.name = 'Modified';
+assertRejected(changed, 'built-in');
+assertRejected(struct('id', 'raw', 'channels', []), 'exactly one');
+
 m = omnibci.resolveMontage("easycap-32ch-a71-20261125", "stm32");
 assert(isa(m, 'omnibci.Montage'));
 assert(m.id == "easycap-32ch-a71-20261125");
@@ -46,6 +53,16 @@ tomlText = sprintf([ ...
     '  { ch = 1, electrode = "Fp1", kind = "EEG" },\n' ...
     '  { ch = 2, electrode = "Fp2", kind = "EEG" }\n' ...
     ']\n']);
+singleText = sprintf([ ...
+    '[montage]\nschema="omni_montage_v1"\nid="one"\nname="One"\n' ...
+    '[compatibility]\nchannel_count=32\nmapping_policy="partial"\n' ...
+    '[layout]\nmarkers=[{role="REF", electrode="FCz"}]\n' ...
+    'channels=[{ch=1, electrode="Cz"}]\n']);
+singleSpec = omnibci.parseMontageToml(singleText);
+one = omnibci.resolveMontage(singleSpec);
+assert(one.channelIndex("Cz") == 1 && one.channelIndex("CH2") == 2);
+assert(numel(one.markers) == 1 && strcmp(one.markers(1).electrode, 'FCz'));
+
 customSpec = omnibci.parseMontageToml(tomlText);
 assert(strcmp(customSpec.montage.id, 'custom-8ch'));
 mCustom = omnibci.resolveMontage(customSpec, "esp32");
@@ -64,4 +81,13 @@ catch err
 end
 
 fprintf('OmniBCI MATLAB montage offline checks passed.\n');
+end
+
+function assertRejected(selection, message)
+try
+    omnibci.resolveMontage(selection);
+    error('test:MissingError', 'Invalid selection was accepted.');
+catch err
+    assert(strcmp(err.identifier, 'omnibci:Device') && contains(err.message, message), err.message);
+end
 end

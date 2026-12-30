@@ -9,7 +9,7 @@ function test_stm32_offline()
 versions = omnibci.Board.version();
 assert(strcmp(versions.sdk, '0.6.1'));
 assert(isfield(versions, 'sdk_revision'));
-assert(strcmp(versions.sdk_revision, '4563496743f67b6c5a2bcf95dcc20f2b39147fe3'));
+assert(strcmp(versions.sdk_revision, 'cdfb17e82de9dcb012ba3c6655d5280dc1811e5c'));
 
 % decodeFrames must remain the backwards-compatible eight-channel path.
 batch = omnibci.decodeFrames(uint8([]));

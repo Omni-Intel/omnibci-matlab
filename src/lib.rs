@@ -33,7 +33,7 @@ use std::{
 mod mex;
 
 /// SDK baseline compiled into the binding. Update together with the SDK submodule.
-const SDK_REVISION: &str = "4563496743f67b6c5a2bcf95dcc20f2b39147fe3";
+const SDK_REVISION: &str = "cdfb17e82de9dcb012ba3c6655d5280dc1811e5c";
 
 #[derive(Deserialize)]
 struct Request {
@@ -389,34 +389,47 @@ fn parse_montage_selection(
     montage_id: Option<String>,
     toml: Option<String>,
 ) -> Result<MontageSelection, String> {
-    if let Some(text) = toml {
-        let spec = parse_and_validate_toml(&text).map_err(|e| e.to_string())?;
-        return Ok(MontageSelection::Spec(spec));
-    }
-    if let Some(id) = montage_id {
-        return Ok(MontageSelection::Id(id));
-    }
-    match selection {
-        Some(Value::String(id)) => Ok(MontageSelection::Id(id)),
-        Some(Value::Object(map)) => {
-            if let Some(text) = map.get("toml").and_then(Value::as_str) {
-                let spec = parse_and_validate_toml(text).map_err(|e| e.to_string())?;
-                return Ok(MontageSelection::Spec(spec));
-            }
-            if let Some(id) = map
-                .get("montage_id")
-                .or_else(|| map.get("id"))
-                .and_then(Value::as_str)
-            {
-                return Ok(MontageSelection::Id(id.to_owned()));
-            }
-            let spec: MontageSpec = serde_json::from_value(Value::Object(map))
-                .map_err(|e| format!("invalid montage specification: {e}"))?;
-            Ok(MontageSelection::Spec(spec))
+    let selection = match (selection, montage_id, toml) {
+        (Some(value), None, None) => value,
+        (None, Some(id), None) => Value::String(id),
+        (None, None, Some(source)) => json!({"toml": source}),
+        _ => return Err("provide exactly one of selection, montage_id or toml".into()),
+    };
+    let mut map = match selection {
+        Value::String(id) => return Ok(MontageSelection::Id(id)),
+        Value::Object(map) => map,
+        _ => return Err("expected a montage ID or specification object".into()),
+    };
+    let mut value = if let Some(key) = ["id", "montage_id", "toml", "spec"]
+        .into_iter()
+        .find(|key| map.contains_key(*key))
+    {
+        if map.len() != 1 {
+            return Err("a selection wrapper must contain exactly one field".into());
         }
-        Some(_) => Err("selection must be a montage ID string or specification object".into()),
-        None => Err("selection, montage_id, or toml is required".into()),
+        match (key, map.remove(key)) {
+            ("id" | "montage_id", Some(Value::String(id))) => return Ok(MontageSelection::Id(id)),
+            ("toml", Some(Value::String(text))) => {
+                let spec = parse_and_validate_toml(&text).map_err(|e| e.to_string())?;
+                return MontageSelection::from_spec(spec).map_err(|e| e.to_string());
+            }
+            ("spec", Some(value)) => value,
+            _ => return Err(format!("invalid {key} selection")),
+        }
+    } else {
+        Value::Object(map)
+    };
+
+    // MATLAB jsonencode turns one-element struct arrays into scalar objects.
+    // Restore only the schema's sequence fields before strict deserialization.
+    for path in ["/layout/channels", "/layout/markers"] {
+        if let Some(item) = value.pointer_mut(path).filter(|v| v.is_object()) {
+            *item = Value::Array(vec![item.take()]);
+        }
     }
+    let spec: MontageSpec =
+        serde_json::from_value(value).map_err(|e| format!("invalid montage specification: {e}"))?;
+    MontageSelection::from_spec(spec).map_err(|e| e.to_string())
 }
 
 fn resolved_montage_json(montage: &ResolvedMontage) -> Value {
@@ -849,6 +862,32 @@ mod tests {
             .to_owned();
         unsafe { omnibci_free(response) };
         serde_json::from_str(&answer).unwrap()
+    }
+
+    #[test]
+    fn revision_matches_checked_out_sdk() {
+        let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk");
+        if sdk.join(".git").exists() {
+            let output = std::process::Command::new("git")
+                .current_dir(sdk)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                SDK_REVISION
+            );
+        }
+    }
+
+    #[test]
+    fn reject_conflicting_selection_sources() {
+        for key in ["id", "montage_id", "spec", "toml"] {
+            let input = json!({(key): "raw", "channels": []});
+            assert!(parse_montage_selection(Some(input), None, None).is_err());
+        }
+        assert!(parse_montage_selection(Some(json!("raw")), Some("auto".into()), None).is_err());
     }
 
     #[test]
