@@ -630,7 +630,7 @@ fn execute(req: Request) -> Result<Value, String> {
                     let unwrapped;
                     let data = if transport == "ble" {
                         unwrapped = e73_decode::unwrap_capture(&req.bytes)?;
-                        unwrapped.as_slice()
+                        unwrapped.records.as_slice()
                     } else {
                         req.bytes.as_slice()
                     };
@@ -776,13 +776,14 @@ fn execute(req: Request) -> Result<Value, String> {
                     if gains.iter().any(|g| ![1, 2, 4, 6, 8, 12, 24].contains(g)) {
                         return Err("invalid STM32 gains".into());
                     }
-                    let unwrapped;
-                    let data = if transport == "ble" {
-                        unwrapped = e73_decode::unwrap_capture(&req.bytes)?;
-                        unwrapped.as_slice()
+                    let capture = if transport == "ble" {
+                        Some(e73_decode::unwrap_capture(&req.bytes)?)
                     } else {
-                        req.bytes.as_slice()
+                        None
                     };
+                    let data = capture
+                        .as_ref()
+                        .map_or(req.bytes.as_slice(), |c| c.records.as_slice());
                     let mut parser = omnibci_sdk::stm32::Parser::default();
                     let frames = parser.feed(data, &gains);
                     const RATE_CODE_OFFSET: usize = 124;
@@ -818,8 +819,8 @@ fn execute(req: Request) -> Result<Value, String> {
                         "source_timestamp_us": frames.iter().map(|f| f.source_timestamp_us.unwrap_or(0)).collect::<Vec<_>>(),
                         "source_timestamp_valid": frames.iter().map(|f| f.source_timestamp_us.is_some()).collect::<Vec<_>>(),
                         "status": frames.iter().map(|f| &f.status).collect::<Vec<_>>(),
-                        "crc_errors": 0,
-                        "sync_drop": 0,
+                        "crc_errors": parser.crc_bad + capture.as_ref().map_or(0, |c| c.crc_errors),
+                        "sync_drop": parser.sync_drop + capture.as_ref().map_or(0, |c| c.sync_drop),
                         "channel_count": 32,
                         "status_bytes": 12,
                         "sample_rate_hz": sample_rate_hz
@@ -1276,6 +1277,23 @@ mod tests {
             value["table_revisions"],
             json!([{"target": 1, "revision": 42}, {"target": 2, "revision": 99}])
         );
+    }
+
+    #[test]
+    fn stm32_decode_reports_noise_and_bad_crc_without_valid_frames() {
+        let mut bytes = vec![11u8, 12, 13, 0xa5, 0x5a, 3, 1];
+        bytes.resize(3 + 128, 0);
+        bytes[3 + 125] = 4; // Valid layout, deliberately missing CRC.
+        for transport in ["serial", "esb"] {
+            let decoded = call(json!({
+                "command": "decode_frames", "device_type": "stm32",
+                "transport": transport, "bytes": bytes,
+            }));
+            let batch = &decoded["value"];
+            assert_eq!(batch["sequence"], json!([]));
+            assert_eq!(batch["crc_errors"], 1);
+            assert!(batch["sync_drop"].as_u64().unwrap() >= 3);
+        }
     }
 
     #[test]

@@ -66,6 +66,22 @@ assert(numel(stmBatch.sequence) == 2);
 assert(isequal(stmBatch.sequence(:).', uint32([10 11])));
 assert(stmBatch.channel_count == 32 && stmBatch.status_bytes == 12);
 assert(stmBatch.sample_rate_hz == 250);
+assert(stmBatch.crc_errors == 1 && stmBatch.sync_drop > 0);
+
+% Bad inner CRC with a valid outer seal, followed by a clean retransmission.
+badFrame = stmFrame0;
+badFrame(end) = bitxor(badFrame(end), uint8(1));
+badInner = buildE73Envelope(uint32(1), uint32(3), uint32(10), uint8(1), badFrame);
+recovered = omnibci.decodeFrames([badInner, envWrapA], [], DeviceType="eeg32", Transport="ble");
+assert(recovered.crc_errors == 1 && recovered.sequence == 10);
+for link = ["serial", "esb"]
+    clean = omnibci.decodeFrames(stmFrame0, [], DeviceType="stm32", Transport=link);
+    assert(clean.crc_errors == 0 && clean.sync_drop == 0);
+    noisy = omnibci.decodeFrames([uint8([11 12 13]), stmFrame0], [], DeviceType="stm32", Transport=link);
+    assert(noisy.crc_errors == 0 && noisy.sync_drop == 3 && noisy.sequence == 10);
+    recovered = omnibci.decodeFrames([badFrame, stmFrame1], [], DeviceType="stm32", Transport=link);
+    assert(recovered.crc_errors == 1 && recovered.sync_drop > 0 && recovered.sequence == 11);
+end
 
 stmEvents = omnibci.decodeTriggers(stream, DeviceType="eeg32", Transport="ble");
 assert(numel(stmEvents) == 1 && stmEvents(1).code == uint16(77) && stmEvents(1).sequence == uint32(11));

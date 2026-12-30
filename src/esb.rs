@@ -60,6 +60,7 @@ impl Deadline {
     }
 
     fn finish(self) -> Result<Duration, Error> {
+        self.remaining()?;
         let deadline = self.deadline;
         // Include timer shutdown in the budget passed to the session.
         drop(self);
@@ -275,6 +276,33 @@ mod tests {
             parse_esb_address("/dev/ttyACM0?board=0123456789ABCDEF").unwrap(),
             ("/dev/ttyACM0", Some(0x0123_4567_89ab_cdef))
         );
+    }
+
+    #[test]
+    fn expired_budget_skips_probe_and_rejects_session_handoff() {
+        let deadline = Deadline::start(Duration::ZERO).unwrap();
+        let result = deadline.probe::<()>(|_| panic!("expired probe ran"));
+        assert!(matches!(result, Err(Error::Timeout)));
+        assert!(matches!(deadline.finish(), Err(Error::Timeout)));
+    }
+
+    #[test]
+    fn timer_cancels_and_late_results_are_timeouts() {
+        let deadline = Deadline::start(Duration::from_millis(10)).unwrap();
+        let limit = Instant::now() + Duration::from_secs(3);
+        while !deadline.cancel.is_cancelled() && Instant::now() < limit {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(deadline.cancel.is_cancelled());
+        for result in [Ok(()), Err("cancelled".to_string())] {
+            let deadline = Deadline::start(Duration::from_secs(5)).unwrap();
+            let outcome = deadline.probe(|cancel| {
+                cancel.cancel();
+                result
+            });
+            assert!(matches!(outcome, Err(Error::Timeout)));
+            assert!(matches!(deadline.finish(), Err(Error::Timeout)));
+        }
     }
 
     #[test]

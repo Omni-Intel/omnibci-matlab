@@ -109,8 +109,8 @@ BLE 发现结果包含 `endpoint`、`peripheral_uuid` 和 `display_address` 等�
 - `board.capabilities()`：查询已连接设备的采样率列表、通道数、触发及协议能力。
 - `board.sessionStatus()`：查询当前会话的运行状态、计数器和组件元数据。
 - `board.enableTriggers(enable)` 与 `board.readTriggers()`：EEG-8（V1/V2 USB 与 BLE V6/V4）在 `start()` 前调用 `enableTriggers(true)` 后即可通过 `readTriggers()` 接收硬件触发事件；EEG-32 同样使用 `readTriggers()`。详见 [TRIGGER.md](TRIGGER.md)。
-- `board.setLeadOff(...)` 与 `board.scanImpedanceEsp32(...)`：控制导联脱落激励并支持 ESP32 阻抗扫描。
-- `omnibci.Board.listDongles()`、`omnibci.Board.discoverDongles(...)` 与 `omnibci.Board.discover("esb", ...)`：枚举 ESB USB Dongle 并发现搜索模式下的 EEG-32 设备，返回 `esb://PORT?board=<16-hex-id>` 端点。
+- `board.setLeadOff(...)` 与 `board.scanImpedanceEsp32(...)`：控制导联脱落激励并支持 ESP32 阻抗扫描。扫描通道掩码为 1–255，串联电阻补偿为 0–1000 kΩ，传入 `[]` 使用设备配置对应的默认值。
+- `omnibci.Board.listDongles()`、`omnibci.Board.discoverDongles(...)` 与 `omnibci.Board.discover("esb", ...)`：枚举 ESB USB Dongle 并发现搜索模式下的 EEG-32 设备，返回 `esb://PORT?board=<16-hex-id>` 端点。每次发现或连接调用共用一个超时预算，超时后请求取消并拒绝迟到的探测结果。系统 USB 枚举和阻塞 I/O 可能延迟返回。
 - `omnibci.TriggerController.connect(port, timeout, baudRate)`：可选指定波特率；默认 `DEFAULT_BAUD_RATE`（`10000`，用于 STM32 / EEG-8-V2），EEG-8-V1 使用 `EEG8_V1_BAUD_RATE` / `ESP32_8CH_BAUD_RATE`（`1200`）。
 
 STM32 的 E73 BLE 路径要求实际 TX/RX 均为 2M、MTU 至少 153，并运行 E73 SPI 桥接固件；链路自检镜像不能完成 STM32 配置。STM32 固件须支持 32.0.5 系列的 AE/BE 完整配置事务，32.0.4 不兼容。
@@ -131,7 +131,7 @@ STM32 的 E73 BLE 路径要求实际 TX/RX 均为 2M、MTU 至少 153，并运�
 
 快照的 `metadata.stm32` / `metadata.e73` 分别给出组件的 `version`、`revision`、`dirty`、`state` 和 `protocol`；不可用时为空（JSON null）。顶层字段包括 `firmware`、`hardware`、`protocol`。`state` 使用 `Connecting`、`Ready`、`Starting`、`Streaming`、`Stopping`、`Closed`、`Faulted` 等 PascalCase 名称，计数器以十进制字符串返回以保留 uint64 精度。STM32 不提供 BLE 传输计数，快照的 `ble` 字段为空对象（不可用），而不是伪造的零值。
 
-离线帧与触发事件解码使用 `omnibci.decodeFrames(uint8(bytes), gains, DeviceType=..., Transport=...)` 和 `omnibci.decodeTriggers(uint8(bytes), DeviceType=..., Transport=...)`，支持通过 Name-Value 参数指定 `DeviceType`（如 `"esp32"`/`"eeg8"`、`"stm32"`/`"eeg32"`）和 `Transport`（`"serial"`、`"ble"`、`"esb"`）；不完整尾帧不跨调用保留。
+离线帧与触发事件解码使用 `omnibci.decodeFrames(uint8(bytes), gains, DeviceType=..., Transport=...)` 和 `omnibci.decodeTriggers(uint8(bytes), DeviceType=..., Transport=...)`，支持通过 Name-Value 参数指定 `DeviceType`（如 `"esp32"`/`"eeg8"`、`"stm32"`/`"eeg32"`）和 `Transport`（`"serial"`、`"ble"`、`"esb"`）；不完整尾帧不跨调用保留。EEG-32 的 `crc_errors` 统计 CRC 校验失败次数，`sync_drop` 统计重新同步时跳过的字节数。E73 BLE 包含外层封包及内层记录的校验失败，外层校验失败后会逐字节重新同步。
 
 ## API 帮助
 

@@ -44,6 +44,7 @@ MATLAB 的 `test_offline` 覆盖 MEX 调用、版本查询、空批次、八导�
 
 ```sh
 matlab -batch "addpath(fullfile(pwd, 'tests')); test_installation"
+matlab -batch "addpath(fullfile(pwd, 'tests')); test_impedance_scan"
 ```
 
 硬件测试前关闭占用设备的程序，在已添加 `matlab` 和 `tests` 路径的 MATLAB 中运行：

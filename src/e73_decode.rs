@@ -12,18 +12,33 @@ fn sealed(packet: &[u8]) -> bool {
     crc16_ccitt(body).to_le_bytes() == crc
 }
 
-pub(crate) fn unwrap_capture(mut bytes: &[u8]) -> Result<Vec<u8>, String> {
+#[derive(Debug, Default)]
+pub(crate) struct Capture {
+    pub records: Vec<u8>,
+    pub crc_errors: u64,
+    pub sync_drop: u64,
+}
+
+pub(crate) fn unwrap_capture(mut bytes: &[u8]) -> Result<Capture, String> {
+    let mut capture = Capture::default();
     let mut session = None;
     let mut origin = None;
     let mut records = Vec::new();
     while bytes.len() >= OVERHEAD {
         if !bytes.starts_with(MAGIC) {
+            capture.sync_drop += 1;
             bytes = &bytes[1..];
             continue;
         }
         let size = OVERHEAD + usize::from(u16::from_le_bytes([bytes[18], bytes[19]]));
         // Resynchronize only at another envelope, never at an inner frame.
-        if size > OVERHEAD + 128 || size > bytes.len() || !sealed(&bytes[..size]) {
+        if size > OVERHEAD + 128 || size > bytes.len() {
+            capture.sync_drop += 1;
+            bytes = &bytes[1..];
+            continue;
+        }
+        if !sealed(&bytes[..size]) {
+            capture.crc_errors += 1;
             bytes = &bytes[1..];
             continue;
         }
@@ -46,9 +61,14 @@ pub(crate) fn unwrap_capture(mut bytes: &[u8]) -> Result<Vec<u8>, String> {
             2 => {
                 raw.len() == 48 && raw.starts_with(&[0xa5, 0x5a, 1, 2]) && packet[12..16] == [0; 4]
             }
-            _ => false,
+            _ => continue,
         };
-        if !valid || !sealed(raw) {
+        if raw.len() >= 2 && !sealed(raw) {
+            capture.crc_errors += 1;
+            continue;
+        }
+        if !valid {
+            capture.sync_drop += size as u64;
             continue;
         }
         let current = &packet[4..8];
@@ -74,11 +94,11 @@ pub(crate) fn unwrap_capture(mut bytes: &[u8]) -> Result<Vec<u8>, String> {
         return Err("conflicting E73 BLE block payloads".into());
     }
     records.dedup_by_key(|(offset, _)| *offset);
-    let mut ordered = Vec::with_capacity(records.iter().map(|(_, raw)| raw.len()).sum());
+    capture.records = Vec::with_capacity(records.iter().map(|(_, raw)| raw.len()).sum());
     for (_, raw) in records {
-        ordered.extend_from_slice(raw);
+        capture.records.extend_from_slice(raw);
     }
-    Ok(ordered)
+    Ok(capture)
 }
 
 #[cfg(test)]
@@ -134,7 +154,9 @@ mod tests {
         let mut expected = Vec::new();
         expected.extend_from_slice(&r1);
         expected.extend_from_slice(&r2);
-        assert_eq!(unwrapped, expected);
+        assert_eq!(unwrapped.records, expected);
+        assert_eq!(unwrapped.sync_drop, 2);
+        assert_eq!(unwrapped.crc_errors, 0);
     }
 
     #[test]

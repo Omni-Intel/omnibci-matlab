@@ -98,7 +98,9 @@ classdef Board < handle
             %   from a MAC address. ESP32 and STM32 use different BLE
             %   services, so the device type must match the discovered board.
             %   STM32 serial endpoints use the board USB CDC port. Close
-            %   other applications using the device first.
+            %   other applications using the device first. ESB discovery and
+            %   connection share a budget within each call. Blocking OS calls
+            %   can delay return after cancellation.
             %   Invalid endpoints, device types, connection failures and
             %   timeouts raise omnibci:Device.
             %
@@ -165,9 +167,8 @@ classdef Board < handle
         end
         function dongles = discoverDongles(timeout)
             %DISCOVERDONGLES Probe attached E73 ESB dongles and list boards.
-            %   DONGLES = omnibci.Board.discoverDongles() probes for up to
-            %   10 seconds. DONGLES = discoverDongles(TIMEOUT) sets the
-            %   bounded probe timeout in seconds.
+            %   TIMEOUT (default 10 seconds) covers all receivers. Cancellation
+            %   is cooperative. OS enumeration or blocking I/O may delay return.
             arguments
                 timeout (1,1) double {mustBePositive} = 10
             end
@@ -351,8 +352,8 @@ classdef Board < handle
             %   RESULT = B.scanImpedanceEsp32() scans enabled channels using
             %   the default series resistance and a 20-second timeout.
             %   RESULT = B.scanImpedanceEsp32(MASK, SERIESKOHM, TIMEOUT)
-            %   overrides optional MASK (0..255 or []), SERIESKOHM (positive
-            %   double or []), and TIMEOUT (default 20s).
+            %   overrides optional MASK (integer 1..255 or []), SERIESKOHM
+            %   (0..1000 kOhm or []), and TIMEOUT (default 20s).
             %
             %   When RESULT.supported is true, values_kohm and amplitudes_uv
             %   are normalized to 1-by-8 double row vectors with NaN for
@@ -366,11 +367,11 @@ classdef Board < handle
                 'handle', obj.requireOpen(), ...
                 'timeout', double(timeout));
             if ~isempty(mask)
-                validateattributes(mask, {'numeric'}, {'scalar', 'real', 'finite', 'integer', '>=', 0, '<=', 255});
+                validateattributes(mask, {'numeric'}, {'scalar', 'real', 'finite', 'integer', '>=', 1, '<=', 255});
                 request.mask = uint8(mask);
             end
             if ~isempty(seriesKohm)
-                validateattributes(seriesKohm, {'numeric'}, {'scalar', 'real', 'finite', 'positive'});
+                validateattributes(seriesKohm, {'numeric'}, {'scalar', 'real', 'finite', '>=', 0, '<=', 1000});
                 request.series_kohm = double(seriesKohm);
             end
             result = native(request);

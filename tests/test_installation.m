@@ -5,11 +5,10 @@ fixture = tempname(tempdir);
 package = fullfile(fixture, 'matlab', '+omnibci');
 privateFolder = fullfile(package, 'private');
 mkdir(privateFolder);
-cleanupFixture = onCleanup(@() rmdir(fixture, 's')); %#ok<NASGU>
+oldPath = path;
+cleanupFixture = onCleanup(@() restoreFixture(oldPath, fixture)); %#ok<NASGU>
 copyfile(fullfile(root, 'matlab', '+omnibci', 'Board.m'), package);
 copyfile(fullfile(root, 'matlab', '+omnibci', 'private', 'native.m'), privateFolder);
-oldPath = path;
-cleanup = onCleanup(@() path(oldPath)); %#ok<NASGU>
 addpath(fullfile(fixture, 'matlab'), '-begin');
 rehash;
 assertError('omnibci:MissingBinary');
@@ -55,4 +54,9 @@ file = fopen(filename, 'w');
 assert(file ~= -1);
 cleanup = onCleanup(@() fclose(file)); %#ok<NASGU>
 fwrite(file, 'This is deliberately not a native library.');
+end
+
+function restoreFixture(oldPath, fixture)
+path(oldPath);
+rmdir(fixture, 's');
 end
