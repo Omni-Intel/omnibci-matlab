@@ -63,6 +63,12 @@ one = omnibci.resolveMontage(singleSpec);
 assert(one.channelIndex("Cz") == 1 && one.channelIndex("CH2") == 2);
 assert(numel(one.markers) == 1 && strcmp(one.markers(1).electrode, 'FCz'));
 
+mixedText = strrep(singleText, 'electrode="FCz"}]', ...
+    'electrode="FCz",note="ref"},{role="BIAS",electrode="AFz",pos={x=0.0,y=0.5}}]');
+mixed = omnibci.resolveMontage(omnibci.parseMontageToml(mixedText));
+assert(isstruct(mixed.markers) && numel(mixed.markers) == 2);
+assert(isempty(mixed.markers(1).pos) && mixed.markers(2).pos.y == 0.5);
+
 customSpec = omnibci.parseMontageToml(tomlText);
 assert(strcmp(customSpec.montage.id, 'custom-8ch'));
 mCustom = omnibci.resolveMontage(customSpec, "esp32");

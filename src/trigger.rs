@@ -1,5 +1,5 @@
 //! MATLAB dispatch wrapper; wire protocol and port lifecycle belong to the SDK.
-use omnibci_sdk::trigger::TriggerController;
+use omnibci_sdk::trigger::{DEFAULT_BAUD_RATE, TriggerController};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -26,15 +26,19 @@ pub(super) fn execute(req: super::Request) -> Result<Value, String> {
     match req.command.as_str() {
         "trigger_connect" => {
             let timeout = super::duration(req.timeout, 1.0)?;
+            let baud_rate = req.baud_rate.unwrap_or(DEFAULT_BAUD_RATE);
+            if baud_rate == 0 {
+                return Err("baud_rate must be greater than zero".into());
+            }
             let next = state
                 .next
                 .checked_add(1)
                 .ok_or("trigger handle space exhausted")?;
-            let port =
-                TriggerController::connect(&req.endpoint, timeout).map_err(|e| e.to_string())?;
+            let port = TriggerController::connect_with_baud(&req.endpoint, baud_rate, timeout)
+                .map_err(|e| e.to_string())?;
             state.next = next;
             state.ports.insert(u64::from(next), port);
-            Ok(json!({"handle":next}))
+            Ok(json!({"handle": next, "baud_rate": baud_rate}))
         }
         "trigger_close" => {
             state.ports.remove(&req.handle);
@@ -93,5 +97,12 @@ mod tests {
                 json!(true)
             );
         }
+        let zero_baud: super::super::Request = serde_json::from_value(json!({
+            "command": "trigger_connect",
+            "endpoint": "COM1",
+            "baud_rate": 0
+        }))
+        .unwrap();
+        assert!(execute(zero_baud).unwrap_err().contains("baud_rate"));
     }
 }

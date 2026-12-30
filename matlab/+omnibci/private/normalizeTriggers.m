@@ -7,7 +7,11 @@ if isempty(events)
     return
 end
 for k = 1:numel(events)
-    events(k).generation = generation;
+    if isfield(events, 'generation') && ~isempty(events(k).generation)
+        events(k).generation = parseUint64Decimal(events(k).generation);
+    else
+        events(k).generation = generation;
+    end
     events(k).code = uint16(events(k).code);
     events(k).sequence = uint32(events(k).sequence);
     if ~isempty(events(k).source_timestamp_ms)

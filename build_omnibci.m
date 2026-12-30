@@ -23,6 +23,10 @@ elseif ismac
 else
     library = 'libomnibci_matlab_native.so';
 end
-copyfile(fullfile(root, 'target', 'release', library), fullfile(destination, ['omnibci_mex.' mexext]));
+targetDir = getenv('CARGO_TARGET_DIR');
+if isempty(targetDir)
+    targetDir = fullfile(root, 'target');
+end
+copyfile(fullfile(targetDir, 'release', library), fullfile(destination, ['omnibci_mex.' mexext]));
 fprintf('OmniBCI MATLAB SDK built in %s\n', destination);
 end

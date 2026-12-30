@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "omnibci-matlab-native"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "crossbeam-channel",
  "omnibci-sdk",

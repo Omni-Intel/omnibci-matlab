@@ -1,13 +1,15 @@
 % OmniBCI MATLAB SDK
-%   Control ESP32-C3/ADS1299 eight-channel or STM32H563 32-channel
-%   acquisition over board USB CDC or BLE.
+%   Control ESP32-C3/ADS1299 eight-channel (EEG-8) or STM32H563 32-channel
+%   (EEG-32) acquisition over board USB CDC, BLE, or E73 ESB dongle.
 %
 % Device interface
-%   Board        - Device connection, configuration and sample acquisition.
-%                  Select "esp32" (default) or "stm32" with the explicit
-%                  deviceType argument to connect and discover.
-%   Board.readTriggers - Drain STM32 hardware events separately from EEG.
-%   TriggerController  - Send external trigger codes through a serial port.
+%   Board        - Device connection, configuration, impedance and acquisition.
+%                  Select "esp32"/"eeg8" (default) or "stm32"/"eeg32" with the
+%                  explicit deviceType argument to connect and discover.
+%   Board.listDongles     - List attached E73 ESB USB dongles passively.
+%   Board.discoverDongles - Probe attached E73 ESB dongles for boards.
+%   Board.readTriggers    - Drain hardware trigger events separately from EEG.
+%   TriggerController     - Send external trigger codes through a serial port.
 %
 % Offline utilities
 %   Montage      - Immutable resolved electrode montage value class.
@@ -15,9 +17,9 @@
 %   getMontage   - Fetch a built-in montage specification by ID.
 %   parseMontageToml - Parse and validate a custom montage TOML string.
 %   resolveMontage - Resolve a montage selection onto a device topology.
-%   decodeFrames - Decode complete eight-channel ESP32 USB frames.
-%   decodeTriggers - Decode complete STM32 hardware trigger packets.
-%   selftest     - Check package loading and decoding without hardware.
+%   decodeFrames   - Decode complete ESP32/EEG-8 or STM32/EEG-32 frames.
+%   decodeTriggers - Decode complete hardware trigger packets.
+%   selftest       - Check package loading and decoding without hardware.
 %
 % Getting started
 %   Run omnibci.selftest after adding the package's parent matlab folder

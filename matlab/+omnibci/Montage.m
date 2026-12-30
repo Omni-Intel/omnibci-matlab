@@ -65,7 +65,18 @@ classdef Montage
                 obj.channels = normalizeChannels(data.channels);
             end
             if isfield(data, 'markers') && ~isempty(data.markers)
-                obj.markers = data.markers;
+                markers = data.markers;
+                if iscell(markers)
+                    % Optional pos/note fields differ across marker objects.
+                    for k = 1:numel(markers)
+                        item = markers{k};
+                        if ~isfield(item, 'pos'), item.pos = []; end
+                        if ~isfield(item, 'note'), item.note = []; end
+                        markers{k} = orderfields(item);
+                    end
+                    markers = [markers{:}];
+                end
+                obj.markers = reshape(markers, 1, []);
             end
             if isfield(data, 'channel_names') && ~isempty(data.channel_names)
                 obj.channel_names = reshape(string(data.channel_names), 1, []);
