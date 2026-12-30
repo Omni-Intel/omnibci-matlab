@@ -155,6 +155,8 @@ ioSignal = batch.eeg_uv(:, batch.montage.channelIndex("IO"));
 
 `Board` 和 `Montage` 的 `indicesByKind` 忽略大小写和首尾空白。支持 `EEG`、`EOG`、`EMG`、`ECG`、`AUX`、`BIPOLAR`、`NC`、`UNKNOWN`。合法类型没有匹配通道时返回空数组，未支持的类型触发 `omnibci:Montage`。每个 `m.markers` 元素都含 `pos` 和 `note` 字段，未提供的字段取值为 `[]`。
 
+`resolveMontage` 的拓扑、`getMontage` 的 ID、`parseMontageToml` 的文本，以及 `Board.channelIndex` 和 `Montage.channelIndex` 的通道名传入 `missing` 或 `string(missing)` 时，均抛出 `omnibci:Montage`。
+
 ## API 帮助
 
 ```matlab

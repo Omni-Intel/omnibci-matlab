@@ -11,5 +11,6 @@ function spec = getMontage(montageId)
 arguments
     montageId (1,1) string
 end
+checkMontageText(montageId, 'montageId');
 spec = native(struct('command', 'get_montage', 'montage_id', char(montageId)));
 end

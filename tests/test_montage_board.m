@@ -22,7 +22,17 @@ board = omnibci.Board.connect("mock://montage", 1, "eeg32");
 for item = {["raw", "auto"], string(missing), "", "  ", ['abc';'def'], struct([])}
     expectMontageError(@() board.setMontage(item{1}));
 end
-expectMontageError(@() board.indicesByKind("FOO"));
+for value = {missing, string(missing)}
+    expectMontageError(@() board.channelIndex(value{1}));
+end
+assert(board.channelIndex("IO") == 18);
+for kind = ["FOO", "", "  ", string(missing), "b" + string(char(305)) + "polar"]
+    expectMontageError(@() board.indicesByKind(kind));
+end
+emptyCols = board.indicesByKind("EMG");
+assert(isa(emptyCols, 'double') && isequal(size(emptyCols), [1 0]));
+cols = board.indicesByKind(" eeg ");
+assert(isa(cols, 'double') && isequal(cols, [1:17 19:32]));
 assert(isequal(board.indicesByKind(" eOg "), 18));
 active = board.setMontage("raw");
 assert(active.id == "raw");

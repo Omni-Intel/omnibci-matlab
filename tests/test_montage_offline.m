@@ -38,7 +38,15 @@ assert(m.channelIndexByPhysical(18) == 18);
 assert(isequal(m.indicesByKind("EOG"), 18));
 assert(numel(m.indicesByKind("EEG")) == 31);
 assert(isequal(m.indicesByKind(" eOg "), 18));
-assert(isequal(size(m.indicesByKind("EMG")), [1 0]));
+emptyCols = m.indicesByKind("EMG");
+assert(isa(emptyCols, 'double') && isequal(size(emptyCols), [1 0]));
+for value = {missing, string(missing)}
+    x = value{1};
+    expectMontageError(@() omnibci.resolveMontage("raw", x));
+    expectMontageError(@() omnibci.getMontage(x));
+    expectMontageError(@() omnibci.parseMontageToml(x));
+    expectMontageError(@() m.channelIndex(x));
+end
 for kind = ["FOO", "", string(missing), "b" + string(char(305)) + "polar"]
     expectMontageError(@() m.indicesByKind(kind));
 end

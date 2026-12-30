@@ -19,6 +19,7 @@ arguments
     selection
     topology (1,1) string = "stm32"
 end
+checkMontageText(topology, 'topology');
 req = struct('command', 'resolve_montage', ...
     'selection', normalizeMontageSelection(selection), 'topology', char(topology));
 montage = omnibci.Montage(native(req));

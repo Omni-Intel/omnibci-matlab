@@ -4,6 +4,12 @@
 
 ## 构建与离线检查
 
+2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。Montage 缺失值与通道索引回归验证通过，未连接硬件。复现步骤见 [开发指南](DEVELOPMENT.md#验证)。
+
+- 在 `a51cd9c` 上运行新增用例，`resolveMontage("raw", missing)` 和模拟设备的 `board.channelIndex(missing)` 都因异常标识不符而失败。修复后，拓扑、导联 ID、TOML 文本和在线、离线通道名传入 `missing` 或 `string(missing)` 均抛出 `omnibci:Montage`。
+- `test_montage_board` 验证 `EMG` 返回 1×0 double，`EOG` 返回第 18 列，`EEG` 返回按原顺序排列的其余 31 列。空字符串、纯空白、缺失值、未知类型和非 ASCII 混淆字符均被拒绝。
+- 26 项 Rust 测试、格式检查、默认及 MEX 严格 Clippy、发布版 MEX 构建、下文列出的 6 个离线脚本和 3 个独立进程测试均通过。Windows x64 ZIP 解压后通过自检、版本核对、EasyCap 映射及四个离线入口的缺失值检查。
+
 2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。Montage 复验通过，未连接硬件。
 
 - Rust 26 项测试、格式检查、默认及 MEX 两组严格 Clippy 通过，发布版 MEX 构建成功。

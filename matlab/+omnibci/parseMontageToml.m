@@ -8,5 +8,6 @@ function spec = parseMontageToml(tomlText)
 arguments
     tomlText (1,1) string
 end
+checkMontageText(tomlText, 'tomlText');
 spec = native(struct('command', 'parse_montage_toml', 'toml', char(tomlText)));
 end

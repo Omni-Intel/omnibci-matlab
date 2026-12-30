@@ -111,6 +111,7 @@ classdef Montage
                 obj (1,1) omnibci.Montage
                 name (1,1) string
             end
+            checkMontageText(name, 'name');
             target = strtrim(name);
             col = [];
             for k = 1:numel(obj.channels)

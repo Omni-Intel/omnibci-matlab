@@ -6,9 +6,21 @@ switch request.command
     case 'set_montage'
         assert(isequal(request.selection, 'raw'));
         result = struct('id', 'raw');
+    case 'channel_index'
+        assert(isequal(request.name, 'IO'));
+        result = struct('column', 18);
     case 'indices_by_kind'
-        assert(isequal(request.kind, 'EOG'));
-        result = struct('columns', 18);
+        % Match jsondecode: numeric arrays arrive as columns or 0-by-0 [].
+        switch request.kind
+            case 'EOG'
+                result = struct('columns', 18);
+            case 'EEG'
+                result = struct('columns', [1:17 19:32].');
+            case 'EMG'
+                result = struct('columns', []);
+            otherwise
+                error('test:UnexpectedKind', 'Unexpected kind %s', request.kind);
+        end
     case 'read'
         for i = 1:32
             name = sprintf('CH%d', i);

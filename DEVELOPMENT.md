@@ -42,7 +42,7 @@ cargo clippy --locked --all-targets --features mex -- -D warnings
 
 MATLAB 的 `test_offline` 覆盖 MEX 调用、版本查询、空批次、八导帧 CRC、符号扩展、增益缩放和无效 endpoint 拒绝。`test_stm32_offline` 检查版本和 SDK revision、八导离线解码兼容性以及设备类型/endpoint 拒绝。`test_sdk_061_sync` 覆盖 SDK 0.6.1 同步后的新增接口、设备别名、ESB 端点校验、触发波特率常量及带 `DeviceType`/`Transport` 的离线解码。以上均不打开串口或 BLE，因此不能替代实机验证。Rust 单元测试另外覆盖 STM32 配置与设备类型配对校验、ESP32 配置拒绝 STM32 专有字段、元数据组件字段、32 导批次的 12 个状态字节序列化、批次形状校验，以及 close 清理时 `Stm32Stopped(Err)`/`Event::Error` 的保留、`send_before` 在过期截止时间先尝试非阻塞入队、以及最终 Shutdown 升级等语义。以上均为软件测试，不构成 STM32/E73 实机验证。
 
-`test_montage_offline` 使用真实 MEX 验证设备别名、导联选择、通道类型和标记字段。`test_montage_board` 在临时目录用模拟网关验证 `Board` 的输入校验，以及切换导联后读取旧批次时的映射、原始计数和大于 2^53 的样本序号。
+`test_montage_offline` 使用真实 MEX 验证设备别名、导联选择、通道类型和标记字段。两个 Montage 测试分别用 `missing` 和 `string(missing)` 检查离线和在线入口的异常标识。`test_montage_board` 模拟 JSON 解码后的空数组、标量和列向量，验证 `indicesByKind` 返回 1×K 的 double 行向量。该测试还在临时目录用模拟网关验证 `Board` 的输入校验，以及切换导联后读取旧批次时的映射、原始计数和大于 2^53 的样本序号。
 
 以下测试各自使用独立 MATLAB 进程，避免已加载的 `omnibci.Board` 或网关干扰隔离测试。
 

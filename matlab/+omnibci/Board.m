@@ -556,6 +556,7 @@ classdef Board < handle
                 obj (1,1) omnibci.Board
                 name (1,1) string
             end
+            checkMontageText(name, 'name');
             res = native(struct('command', 'channel_index', ...
                 'handle', obj.requireOpen(), ...
                 'name', char(name)));
