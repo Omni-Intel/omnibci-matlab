@@ -9,6 +9,9 @@ switch request.command
     case 'channel_index'
         assert(isequal(request.name, 'IO'));
         result = struct('column', 18);
+    case 'channel_index_by_physical'
+        assert(request.physical_channel == 18);
+        result = struct('column', 18);
     case 'indices_by_kind'
         % Match jsondecode: numeric arrays arrive as columns or 0-by-0 [].
         switch request.kind

@@ -4,6 +4,12 @@
 
 ## 构建与离线检查
 
+2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。精简 Montage 测试后按[开发指南](DEVELOPMENT.md#验证)复验，未连接硬件。
+
+- 26 项 Rust 测试、格式检查、默认和 MEX 两组严格 Clippy、发布版 MEX 构建均通过。Rust 仍逐列检查 EasyCap 的 32 个电极，并与 MATLAB 共用同一份 8 导 TOML。
+- 6 个离线脚本及独立进程中的 `test_montage_board`、`test_impedance_scan`、`test_installation` 均通过。离线测试集中检查非法输入、设备别名、名称冲突和标记字段。模拟设备验证入口校验、物理通道查询及切换导联后的旧批次快照。
+- 在缓存副本中分别让在线和离线单列索引返回 `uint32`、让离线 EEG 返回列向量或倒序结果、让原始计数返回等值 `double`。五次均触发预期断言，正常实现全部通过。
+
 2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。Montage 索引回归通过。按[开发指南](DEVELOPMENT.md#验证)运行，未连接硬件。
 
 - 正常实现通过 26 项 Rust 测试、发布版 MEX 构建、6 个 MATLAB 离线脚本和独立进程的 `test_montage_board`。在线模拟与离线解析均验证 EMG、EOG、EEG 分别返回 1×0、1×1、1×31 的 `double`，EEG 索引按列号排列并跳过第 18 列。

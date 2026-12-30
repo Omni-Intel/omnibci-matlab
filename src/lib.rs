@@ -1527,21 +1527,7 @@ mod tests {
         assert_eq!(spec["ok"], true);
         assert_eq!(spec["value"]["montage"]["id"], "easycap-32ch-a71-20261125");
 
-        let custom_toml = r#"
-[montage]
-schema = "omni_montage_v1"
-id = "custom-8ch"
-name = "Custom 8ch"
-[compatibility]
-channel_count = 8
-targets = ["esp32"]
-mapping_policy = "partial"
-[layout]
-channels = [
-    { ch = 1, electrode = "Fp1", kind = "EEG" },
-    { ch = 2, electrode = "Fp2", kind = "EEG" },
-]
-"#;
+        let custom_toml = include_str!("../tests/fixtures/montage/custom-8ch.toml");
         let parsed = call(json!({"command": "parse_montage_toml", "toml": custom_toml}));
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["value"]["montage"]["id"], "custom-8ch");
