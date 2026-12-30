@@ -21,13 +21,14 @@ build_omnibci
 addpath(fullfile(pwd, 'matlab'))
 addpath(fullfile(pwd, 'tests'))
 test_offline
+test_montage_offline
 test_stm32_offline
 test_trigger_controller
 test_trigger_timing
 test_sdk_061_sync
 ```
 
-`build_omnibci` 执行 `cargo build --offline --locked --release --features mex`，支持通过环境变量 `CARGO_TARGET_DIR` 重定向 Cargo 构建目录，并将 MEX 复制到 `matlab/+omnibci/private`。打包脚本 `scripts/package_release.py` 同样支持 `CARGO_TARGET_DIR`，并提供 `--output-dir` 指定发布包输出目录。绑定依赖以 `features = ["esp32", "e73-ble", "trigger"]` 引入 SDK；`e73-ble` 隐含 `stm32`。修改 Rust 桥接代码后重新构建；Windows 上连接设备或扫描 BLE 后，MEX 会驻留到进程结束，避免后台清理线程执行已卸载代码；替换二进制前必须退出并重启 MATLAB，`clear mex` 不能释放该模块。仅运行离线解码时可使用 `clear mex`。构建产物不纳入 Git。
+`build_omnibci` 执行 `cargo build --offline --locked --release --features mex`，支持通过环境变量 `CARGO_TARGET_DIR` 重定向 Cargo 构建目录，并将 MEX 复制到 `matlab/+omnibci/private`。打包脚本 `scripts/package_release.py` 同样支持 `CARGO_TARGET_DIR`，并提供 `--output-dir` 指定发布包输出目录。绑定依赖以 `features = ["esp32", "e73-ble", "trigger", "montage"]` 引入 SDK；`e73-ble` 隐含 `stm32`。修改 Rust 桥接代码后重新构建；Windows 上连接设备或扫描 BLE 后，MEX 会驻留到进程结束，避免后台清理线程执行已卸载代码；替换二进制前必须退出并重启 MATLAB，`clear mex` 不能释放该模块。仅运行离线解码时可使用 `clear mex`。构建产物不纳入 Git。
 
 ## 验证
 
@@ -35,16 +36,22 @@ test_sdk_061_sync
 
 ```sh
 cargo test --locked
-cargo clippy --locked -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets --features mex -- -D warnings
 ```
 
 MATLAB 的 `test_offline` 覆盖 MEX 调用、版本查询、空批次、八导帧 CRC、符号扩展、增益缩放和无效 endpoint 拒绝。`test_stm32_offline` 检查版本和 SDK revision、八导离线解码兼容性以及设备类型/endpoint 拒绝。`test_sdk_061_sync` 覆盖 SDK 0.6.1 同步后的新增接口、设备别名、ESB 端点校验、触发波特率常量及带 `DeviceType`/`Transport` 的离线解码。以上均不打开串口或 BLE，因此不能替代实机验证。Rust 单元测试另外覆盖 STM32 配置与设备类型配对校验、ESP32 配置拒绝 STM32 专有字段、元数据组件字段、32 导批次的 12 个状态字节序列化、批次形状校验，以及 close 清理时 `Stm32Stopped(Err)`/`Event::Error` 的保留、`send_before` 在过期截止时间先尝试非阻塞入队、以及最终 Shutdown 升级等语义。以上均为软件测试，不构成 STM32/E73 实机验证。
 
-安装诊断须使用独立 MATLAB 进程，避免已加载的 `omnibci.Board` 干扰隔离测试：
+- `test_montage_offline` 通过真实 MEX 检查设备别名、自定义映射、标记字段、名称冲突和显示顺序。非法导联选择和信号类型的边界用例集中在这里。Rust 与 MATLAB 共用 `tests/fixtures/montage/custom-8ch.toml`。
+- `test_montage_board` 保留代表性的非法输入，验证切换导联后旧批次的映射、`int32` 原始计数和超过 2^53 的 `uint64` 序号。它和 `test_impedance_scan` 通过 `withMockBoard` 分别加载各自的模拟网关。
+- 两个 Montage 测试通过 `checkEasyCapIndices` 检查名称、物理通道和信号类型查询。`assertMontageIndices` 先检查 `double`，再核对 1×K 形状和值，防止 `isequal` 放过等值整数。EMG 应返回 1×0，EOG 应返回标量 18，EEG 应返回 `[1:17 19:32]`。
+
+以下测试各自使用独立 MATLAB 进程，避免已加载的 `omnibci.Board` 或网关干扰隔离测试。
 
 ```sh
 matlab -batch "addpath(fullfile(pwd, 'tests')); test_installation"
 matlab -batch "addpath(fullfile(pwd, 'tests')); test_impedance_scan"
+matlab -batch "addpath(fullfile(pwd, 'tests')); test_montage_board"
 ```
 
 硬件测试前关闭占用设备的程序，在已添加 `matlab` 和 `tests` 路径的 MATLAB 中运行：

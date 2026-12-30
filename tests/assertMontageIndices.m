@@ -1,0 +1,9 @@
+function assertMontageIndices(actual, expected)
+% isequal alone accepts equal values from different numeric classes.
+assert(isa(actual, 'double'), 'test:IndexType', ...
+    'Expected double montage indices, got %s.', class(actual));
+assert(isequal(size(actual), [1 numel(expected)]), 'test:IndexShape', ...
+    'Expected a 1-by-%d row, got %s.', numel(expected), mat2str(size(actual)));
+assert(isequal(actual, expected), 'test:IndexValues', ...
+    'Expected indices %s, got %s.', mat2str(expected), mat2str(actual));
+end

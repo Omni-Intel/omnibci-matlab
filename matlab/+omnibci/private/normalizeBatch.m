@@ -73,6 +73,9 @@ if isfield(batch, 'sample_indices')
     end
     batch.sample_time_s = double(batch.sample_indices) ./ double(rate);
 end
+if isfield(batch, 'montage') && ~isempty(batch.montage)
+    batch.montage = omnibci.Montage(batch.montage);
+end
 end
 
 function value = validateDimension(batch, name, minimum)

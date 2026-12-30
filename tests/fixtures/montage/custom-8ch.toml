@@ -1,0 +1,13 @@
+[montage]
+schema = "omni_montage_v1"
+id = "custom-8ch"
+name = "Custom 8ch"
+[compatibility]
+channel_count = 8
+targets = ["esp32"]
+mapping_policy = "partial"
+[layout]
+channels = [
+    { ch = 1, electrode = "Fp1", kind = "EEG" },
+    { ch = 2, electrode = "Fp2", kind = "EEG" },
+]

@@ -4,6 +4,30 @@
 
 ## 构建与离线检查
 
+2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。精简 Montage 测试后按[开发指南](DEVELOPMENT.md#验证)复验，未连接硬件。
+
+- 26 项 Rust 测试、格式检查、默认和 MEX 两组严格 Clippy、发布版 MEX 构建均通过。Rust 仍逐列检查 EasyCap 的 32 个电极，并与 MATLAB 共用同一份 8 导 TOML。
+- 6 个离线脚本及独立进程中的 `test_montage_board`、`test_impedance_scan`、`test_installation` 均通过。离线测试集中检查非法输入、设备别名、名称冲突和标记字段。模拟设备验证入口校验、物理通道查询及切换导联后的旧批次快照。
+- 在缓存副本中分别让在线和离线单列索引返回 `uint32`、让离线 EEG 返回列向量或倒序结果、让原始计数返回等值 `double`。五次均触发预期断言，正常实现全部通过。
+
+2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。Montage 索引回归通过。按[开发指南](DEVELOPMENT.md#验证)运行，未连接硬件。
+
+- 正常实现通过 26 项 Rust 测试、发布版 MEX 构建、6 个 MATLAB 离线脚本和独立进程的 `test_montage_board`。在线模拟与离线解析均验证 EMG、EOG、EEG 分别返回 1×0、1×1、1×31 的 `double`，EEG 索引按列号排列并跳过第 18 列。
+- 仅在隔离副本中注入故障。让 `Board.indicesByKind` 或 `Montage.indicesByKind` 将标量 18 转为 `uint32`，两个测试分别以 `test:IndexType` 失败。将离线 EEG 结果改为 31×1 列向量或反转索引顺序，分别触发 `test:IndexShape` 和 `test:IndexValues`。四种故障均被捕获。
+
+2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。Montage 缺失值与通道索引回归验证通过，未连接硬件。复现步骤见 [开发指南](DEVELOPMENT.md#验证)。
+
+- 在 `a51cd9c` 上运行新增用例，`resolveMontage("raw", missing)` 和模拟设备的 `board.channelIndex(missing)` 都因异常标识不符而失败。修复后，拓扑、导联 ID、TOML 文本和在线、离线通道名传入 `missing` 或 `string(missing)` 均抛出 `omnibci:Montage`。
+- `test_montage_board` 验证 `EMG` 返回 1×0 double，`EOG` 返回第 18 列，`EEG` 返回按原顺序排列的其余 31 列。空字符串、纯空白、缺失值、未知类型和非 ASCII 混淆字符均被拒绝。
+- 26 项 Rust 测试、格式检查、默认及 MEX 严格 Clippy、发布版 MEX 构建、下文列出的 6 个离线脚本和 3 个独立进程测试均通过。Windows x64 ZIP 解压后通过自检、版本核对、EasyCap 映射及四个离线入口的缺失值检查。
+
+2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。Montage 复验通过，未连接硬件。
+
+- Rust 26 项测试、格式检查、默认及 MEX 两组严格 Clippy 通过，发布版 MEX 构建成功。
+- 真实 MEX 通过 `test_montage_offline`、`test_stm32_offline`、`test_offline`、`test_trigger_controller`、`test_trigger_timing` 和 `test_sdk_061_sync`。新增用例覆盖 `eeg8` / `eeg32` 别名、非法选择值、未知类型与合法空结果的区别，以及单个和多个标记缺少可选字段时的返回结构。
+- 独立进程运行 `test_montage_board`、`test_impedance_scan` 和 `test_installation` 均通过。模拟网关验证切换到 `raw` 后旧批次仍将 `IO` 映射到第 18 列，原始计数及样本序号 `9007199254740993` 保持精确。
+- Windows x64 ZIP 解压后通过 `omnibci.selftest()`，绑定版本和 SDK 提交与预期一致。用 `eeg32` 解析 EasyCap，`EOG` 和 `IO` 均指向第 18 列。
+
 2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`2d815de`）审查修复后复验。重新构建 MEX，21 项 Rust 测试、格式检查、默认及 MEX 两组严格 Clippy 均通过。下列原有 MATLAB 离线测试和新增的独立进程 `test_impedance_scan` 均通过，Windows ZIP 解压自检与版本核对通过。回归测试覆盖 STM32 串口和 ESB 的噪声与坏帧统计、E73 BLE 内外层 CRC、模拟阻抗扫描的参数边界和零值保留，以及 ESB 探测取消。未连接硬件，未测量操作系统阻塞时的返回延迟。
 
 2026-12-30，Windows MATLAB R2023a，`omnibci-matlab` `0.4.0` 与 `omnibci-sdk` `0.6.1`（`2d815deee8029e26843a583b4406c66606439e8f`）。本条记录为纯软件/离线构建与验证（未连接物理硬件）：Windows MATLAB R2023a MEX 重新构建成功；18 项 Rust 单元测试、`cargo fmt --check` 与严格 Clippy（含 `--features mex`）均通过；MATLAB `test_offline`、`test_stm32_offline`、`test_trigger_controller`、`test_trigger_timing`、`test_sdk_061_sync`、独立进程 `test_installation` 以及 `windows-x64` 发布 ZIP 解压后的 `omnibci.selftest()` 与版本核对均通过。

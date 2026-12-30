@@ -12,6 +12,11 @@
 %   TriggerController     - Send external trigger codes through a serial port.
 %
 % Offline utilities
+%   Montage      - Immutable resolved electrode montage value class.
+%   listMontages - List built-in electrode montage summaries.
+%   getMontage   - Fetch a built-in montage specification by ID.
+%   parseMontageToml - Parse and validate a custom montage TOML string.
+%   resolveMontage - Resolve a montage selection onto a device topology.
 %   decodeFrames   - Decode complete ESP32/EEG-8 or STM32/EEG-32 frames.
 %   decodeTriggers - Decode complete hardware trigger packets.
 %   selftest       - Check package loading and decoding without hardware.

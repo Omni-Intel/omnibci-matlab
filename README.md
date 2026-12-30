@@ -1,6 +1,6 @@
 # OmniBCI MATLAB SDK
 
-通过 Rust SDK 和 MEX 在 MATLAB 中配置 ADS1299 采集设备，读取脑电样本，发送串口触发码并接收 EEG-8 / EEG-32 硬件事件。当前 `omnibci-matlab` `0.4.0` 对齐 `omnibci-sdk` `0.6.1`（`2d815deee8029e26843a583b4406c66606439e8f`）。
+通过 Rust SDK 和 MEX 在 MATLAB 中配置 ADS1299 采集设备，读取脑电样本，发送串口触发码并接收 EEG-8 / EEG-32 硬件事件。当前 `omnibci-matlab` `0.4.0` 对齐 `omnibci-sdk` `0.6.1`（`38558d100ac550a181976be91709f7323db38bfe`）。
 
 | 设备类型 | MATLAB 支持的连接方式 | 采样率 |
 | --- | --- | --- |
@@ -133,6 +133,30 @@ STM32 的 E73 BLE 路径要求实际 TX/RX 均为 2M、MTU 至少 153，并运�
 
 离线帧与触发事件解码使用 `omnibci.decodeFrames(uint8(bytes), gains, DeviceType=..., Transport=...)` 和 `omnibci.decodeTriggers(uint8(bytes), DeviceType=..., Transport=...)`，支持通过 Name-Value 参数指定 `DeviceType`（如 `"esp32"`/`"eeg8"`、`"stm32"`/`"eeg32"`）和 `Transport`（`"serial"`、`"ble"`、`"esb"`）；不完整尾帧不跨调用保留。EEG-32 的 `crc_errors` 统计 CRC 校验失败次数，`sync_drop` 统计重新同步时跳过的字节数。E73 BLE 包含外层封包及内层记录的校验失败，外层校验失败后会逐字节重新同步。
 
+## 电极导联映射（Montage）
+
+支持离线查询、解析与会话级导联映射（所有 MATLAB 列索引均为 1-based，同时保留 0-based `Index0` 字段）：
+
+```matlab
+% 离线解析 EasyCap 32 导电极映射
+montages = omnibci.listMontages();
+m = omnibci.resolveMontage("easycap-32ch-a71-20261125", "stm32");
+ioCol = m.channelIndex("IO");          % 18（1-based）
+eogCols = m.indicesByKind("EOG");      % [18]
+
+% 在线会话（Ready 状态切换，Streaming 期间拒绝修改）
+board.setMontage("easycap-32ch-a71-20261125");
+board.start();
+batch = board.read(2);
+ioSignal = batch.eeg_uv(:, batch.montage.channelIndex("IO"));
+```
+
+`resolveMontage` 的设备类型可用 `eeg32`（`stm32`）或 `eeg8`（`esp32`）。`resolveMontage` 和 `Board.setMontage` 接受非空的单个 ID 或标量结构体。缺失值、字符串数组和空白 ID 会触发 `omnibci:Montage`。
+
+`Board` 和 `Montage` 的 `indicesByKind` 忽略大小写和首尾空白。支持 `EEG`、`EOG`、`EMG`、`ECG`、`AUX`、`BIPOLAR`、`NC`、`UNKNOWN`。合法类型没有匹配通道时返回空数组，未支持的类型触发 `omnibci:Montage`。每个 `m.markers` 元素都含 `pos` 和 `note` 字段，未提供的字段取值为 `[]`。
+
+`resolveMontage` 的拓扑、`getMontage` 的 ID、`parseMontageToml` 的文本，以及 `Board.channelIndex` 和 `Montage.channelIndex` 的通道名传入 `missing` 或 `string(missing)` 时，均抛出 `omnibci:Montage`。
+
 ## API 帮助
 
 ```matlab
@@ -145,6 +169,10 @@ help omnibci.Board.sessionStatus
 help omnibci.Board.enableTriggers
 help omnibci.Board.read
 help omnibci.Board.readTriggers
+help omnibci.Board.setMontage
+help omnibci.Montage
+help omnibci.listMontages
+help omnibci.resolveMontage
 help omnibci.Board.setLeadOff
 help omnibci.Board.scanImpedanceEsp32
 help omnibci.Board.listDongles

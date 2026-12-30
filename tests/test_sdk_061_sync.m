@@ -5,7 +5,7 @@ function test_sdk_061_sync()
 versions = omnibci.Board.version();
 assert(strcmp(versions.binding, '0.4.0'), 'Expected binding 0.4.0, got %s', versions.binding);
 assert(strcmp(versions.sdk, '0.6.1'), 'Expected sdk 0.6.1, got %s', versions.sdk);
-assert(strcmp(versions.sdk_revision, '2d815deee8029e26843a583b4406c66606439e8f'), ...
+assert(strcmp(versions.sdk_revision, '38558d100ac550a181976be91709f7323db38bfe'), ...
     'Unexpected sdk_revision: %s', versions.sdk_revision);
 
 % 2. DeviceType aliases ("eeg8"/"eeg32") and ESB endpoint validation.
