@@ -1,6 +1,7 @@
 """Package the MATLAB source and the native MEX built for this runner."""
 
 import argparse
+import os
 import platform
 import re
 import sys
@@ -20,6 +21,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
     parser.add_argument("--platform", required=True, choices=PLATFORMS)
+    parser.add_argument("--output-dir", default=None)
     args = parser.parse_args()
     if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
         parser.error("version must be X.Y.Z")
@@ -34,12 +36,14 @@ def main() -> None:
         parser.error(f"{args.platform} does not match runner {sys.platform}/{actual_arch}")
 
     root = Path(__file__).resolve().parent.parent
-    library = root / "target" / "release" / library_name
+    target_dir_env = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    target_dir = Path(target_dir_env) if target_dir_env else (root / "target")
+    library = target_dir / "release" / library_name
     if not library.is_file():
         parser.error(f"build the native MEX first: {library}")
     name = f"omnibci-matlab-v{args.version}-{args.platform}"
-    dist = root / "dist"
-    dist.mkdir(exist_ok=True)
+    dist = Path(args.output_dir) if args.output_dir else (root / "dist")
+    dist.mkdir(parents=True, exist_ok=True)
     archive = dist / f"{name}.zip"
 
     with ZipFile(archive, "w", compression=ZIP_DEFLATED) as output:

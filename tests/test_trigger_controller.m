@@ -1,5 +1,9 @@
 function test_trigger_controller()
-% Invalid arguments must fail before any port is opened.
+% Verify baud-rate constants and reject invalid arguments before opening ports.
+assert(omnibci.TriggerController.DEFAULT_BAUD_RATE == uint32(10000));
+assert(omnibci.TriggerController.EEG8_V1_BAUD_RATE == uint32(1200));
+assert(omnibci.TriggerController.ESP32_8CH_BAUD_RATE == uint32(1200));
+
 for port = {"", " ", ["a" "b"]}
     rejected = false;
     try
@@ -9,5 +13,16 @@ for port = {"", " ", ["a" "b"]}
     end
     assert(rejected);
 end
-fprintf('Trigger controller invalid-port checks passed.\n');
+
+for badBaud = {0, -1, 1.5, NaN}
+    rejected = false;
+    try
+        omnibci.TriggerController.connect("COM1", 1, badBaud{1});
+    catch
+        rejected = true;
+    end
+    assert(rejected, 'Invalid baudRate was accepted');
+end
+
+fprintf('Trigger controller checks passed.\n');
 end

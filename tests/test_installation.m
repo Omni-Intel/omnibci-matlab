@@ -1,14 +1,11 @@
 function test_installation()
 %TEST_INSTALLATION Exercise missing, wrong-platform and unloadable MEX packages.
 root = fileparts(fileparts(mfilename('fullpath')));
-fixtureRoot = fullfile(root, 'dist');
-if ~isfolder(fixtureRoot)
-    mkdir(fixtureRoot);
-end
-fixture = tempname(fixtureRoot);
+fixture = tempname(tempdir);
 package = fullfile(fixture, 'matlab', '+omnibci');
 privateFolder = fullfile(package, 'private');
 mkdir(privateFolder);
+cleanupFixture = onCleanup(@() rmdir(fixture, 's')); %#ok<NASGU>
 copyfile(fullfile(root, 'matlab', '+omnibci', 'Board.m'), package);
 copyfile(fullfile(root, 'matlab', '+omnibci', 'private', 'native.m'), privateFolder);
 oldPath = path;

@@ -1,15 +1,22 @@
 # Hardware trigger reception and dispatch
 
-Use the [installation guide](README.md#安装) to select a package with STM32 and trigger support. The MATLAB binding accepts board USB CDC and E73 BLE endpoints.
+Use the [installation guide](README.md#安装) to select a package with EEG-8 / EEG-32 and trigger support. The MATLAB binding accepts USB CDC (`serial://`), BLE (`ble://`), and EEG-32 ESB USB Dongle (`esb://`) endpoints.
 
 ## Dispatch and event fields
 
-`omnibci.TriggerController.connect(port, timeout)` opens the external generator via
-the Rust SDK. `send(code)` accepts 0..255 (including zero/repeats), `close()` is
+`omnibci.TriggerController.connect(port, timeout, baudRate)` opens the external generator via
+the Rust SDK. `baudRate` is optional and defaults to `TriggerController.DEFAULT_BAUD_RATE`
+(`10000` baud, for STM32 / EEG-8-V2); pass `TriggerController.EEG8_V1_BAUD_RATE` /
+`TriggerController.ESP32_8CH_BAUD_RATE` (`1200` baud) for EEG-8-V1. EEG-8-V0 has no hardware
+trigger input. `send(code)` accepts 0..255 (including zero/repeats), `close()` is
 idempotent, and `isOpen()` reports port ownership. Success confirms host dispatch,
 not an acknowledgement or a device timestamp. Use `onCleanup` for resource release.
 
-`board.readTriggers()` nonblockingly drains currently available STM32 events.
+For EEG-8 (V1/V2 USB and BLE V6/V4), call `board.enableTriggers(true)` before `board.start()`
+to enable hardware trigger event reception.
+
+`board.readTriggers()` nonblockingly drains currently available hardware trigger events
+for both EEG-8 and EEG-32 sessions.
 Every event includes `generation` (uint64), `code` (uint16), anchor `sequence`
 (uint32), legacy milliseconds, and optional `timing` containing
 `trigger_timestamp_us` (uint64) and `anchor_timestamp_us` (uint32). The JSON bridge
@@ -39,9 +46,12 @@ Sample and trigger queues are independent. Poll both regularly: the trigger queu
 holds 16,384 events. Overflow is an explicit acquisition fault; queued events remain
 available before the empty queue reports the fault. STOP retains tail events;
 successfully acknowledged START clears the previous generation. Drain before close.
-ESP32 event polling is unsupported.
-`omnibci.decodeTriggers(bytes)` is a fresh-parser offline helper for complete STM32
-packets, excluding incomplete/CRC-invalid packets.
+Both EEG-8 (when enabled with `board.enableTriggers(true)` before `start()`) and EEG-32
+use the unified `board.readTriggers()` interface.
+`omnibci.decodeTriggers(bytes, DeviceType=..., Transport=...)` is a fresh-parser offline
+helper for complete packets, excluding incomplete/CRC-invalid packets, and accepts
+optional `DeviceType` (`"esp32"`/`"eeg8"`, `"stm32"`/`"eeg32"`) and `Transport`
+(`"serial"`, `"ble"`, `"esb"`) Name-Value arguments.
 
 Within an already started STM32 session, keep EEG and event histories separate. For example, the following loop uses `board` and `trigger` opened with the connection examples in [README](README.md#连接和采集) and [DEVELOPMENT](DEVELOPMENT.md#serial-trigger-dispatch):
 
