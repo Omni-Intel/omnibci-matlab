@@ -14,7 +14,8 @@ spec = omnibci.getMontage("easycap-32ch-a71-20261125");
 assert(strcmp(spec.montage.id, 'easycap-32ch-a71-20261125'));
 
 fromSpec = omnibci.resolveMontage(spec, "stm32");
-assert(fromSpec.origin == "built_in" && fromSpec.channelIndex("IO") == 18);
+assert(fromSpec.origin == "built_in");
+assertMontageIndices(fromSpec.channelIndex("IO"), 18);
 changed = spec;
 changed.montage.name = 'Modified';
 assertRejected(changed, 'built-in');
@@ -26,20 +27,19 @@ assert(m.id == "easycap-32ch-a71-20261125");
 assert(numel(m.channels) == 32);
 assert(numel(m.channel_names) == 32);
 assert(numel(m.physical_channel_names) == 32);
-assert(numel(m.display_order) == 32);
-assert(isequal(m.display_order, m.display_order_index0 + 1));
+assertMontageIndices(sort(m.display_order), 1:32);
+assertMontageIndices(m.display_order_index0, m.display_order - 1);
 
 % Verify 1-based MATLAB indices and explicit 0-based Index0.
-assert(m.channelIndex("FP2") == 1);
+assertMontageIndices(m.channelIndex("FP2"), 1);
 assert(m.channels(1).column == 1 && m.channels(1).Index0 == 0);
-assert(m.channelIndex("IO") == 18);
+assertMontageIndices(m.channelIndex("IO"), 18);
 assert(m.channels(18).column == 18 && m.channels(18).Index0 == 17);
-assert(m.channelIndexByPhysical(18) == 18);
-assert(isequal(m.indicesByKind("EOG"), 18));
-assert(numel(m.indicesByKind("EEG")) == 31);
-assert(isequal(m.indicesByKind(" eOg "), 18));
-emptyCols = m.indicesByKind("EMG");
-assert(isa(emptyCols, 'double') && isequal(size(emptyCols), [1 0]));
+assertMontageIndices(m.channelIndexByPhysical(18), 18);
+assertMontageIndices(m.indicesByKind("EOG"), 18);
+assertMontageIndices(m.indicesByKind("EEG"), [1:17 19:32]);
+assertMontageIndices(m.indicesByKind(" eOg "), 18);
+assertMontageIndices(m.indicesByKind("EMG"), zeros(1, 0));
 for value = {missing, string(missing)}
     x = value{1};
     expectMontageError(@() omnibci.resolveMontage("raw", x));
@@ -56,7 +56,8 @@ end
 byAlias = omnibci.resolveMontage('easycap-32ch-a71-20261125', " EEG32 ");
 assert(isequal(byAlias.channel_names, m.channel_names));
 raw8 = omnibci.resolveMontage('raw', "eeg8");
-assert(numel(raw8.channels) == 8 && raw8.channelIndex("CH8") == 8);
+assert(numel(raw8.channels) == 8);
+assertMontageIndices(raw8.channelIndex("CH8"), 8);
 
 % Verify custom TOML parsing and resolution onto ESP32 8-channel topology.
 tomlText = sprintf([ ...
@@ -80,7 +81,8 @@ singleText = sprintf([ ...
     'channels=[{ch=1, electrode="Cz"}]\n']);
 singleSpec = omnibci.parseMontageToml(singleText);
 one = omnibci.resolveMontage(singleSpec);
-assert(one.channelIndex("Cz") == 1 && one.channelIndex("CH2") == 2);
+assertMontageIndices(one.channelIndex("Cz"), 1);
+assertMontageIndices(one.channelIndex("CH2"), 2);
 assert(numel(one.markers) == 1 && strcmp(one.markers(1).electrode, 'FCz'));
 
 assert(isempty(one.markers(1).pos) && isempty(one.markers(1).note));
@@ -101,12 +103,12 @@ customSpec = omnibci.parseMontageToml(tomlText);
 assert(strcmp(customSpec.montage.id, 'custom-8ch'));
 mCustom = omnibci.resolveMontage(customSpec, "esp32");
 assert(isa(mCustom, 'omnibci.Montage'));
-assert(mCustom.channelIndex("Fp1") == 1);
-assert(mCustom.channelIndex("Fp2") == 2);
-assert(mCustom.channelIndex("CH3") == 3);
+assertMontageIndices(mCustom.channelIndex("Fp1"), 1);
+assertMontageIndices(mCustom.channelIndex("Fp2"), 2);
+assertMontageIndices(mCustom.channelIndex("CH3"), 3);
 conflict = omnibci.parseMontageToml(strrep(tomlText, 'Fp1', 'CH2'));
 ambiguous = omnibci.resolveMontage(conflict, "esp32");
-assert(ambiguous.channelIndexByPhysical(2) == 2);
+assertMontageIndices(ambiguous.channelIndexByPhysical(2), 2);
 try
     ambiguous.channelIndex(" ch2 ");
     error('test:MissingError', 'Expected a cross-column collision.');

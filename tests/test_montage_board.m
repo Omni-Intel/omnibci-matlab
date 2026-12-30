@@ -25,20 +25,19 @@ end
 for value = {missing, string(missing)}
     expectMontageError(@() board.channelIndex(value{1}));
 end
-assert(board.channelIndex("IO") == 18);
+assertMontageIndices(board.channelIndex("IO"), 18);
 for kind = ["FOO", "", "  ", string(missing), "b" + string(char(305)) + "polar"]
     expectMontageError(@() board.indicesByKind(kind));
 end
-emptyCols = board.indicesByKind("EMG");
-assert(isa(emptyCols, 'double') && isequal(size(emptyCols), [1 0]));
-cols = board.indicesByKind(" eeg ");
-assert(isa(cols, 'double') && isequal(cols, [1:17 19:32]));
-assert(isequal(board.indicesByKind(" eOg "), 18));
+assertMontageIndices(board.indicesByKind("EMG"), zeros(1, 0));
+assertMontageIndices(board.indicesByKind(" eeg "), [1:17 19:32]);
+assertMontageIndices(board.indicesByKind(" eOg "), 18);
 active = board.setMontage("raw");
 assert(active.id == "raw");
 batch = board.read();
 assert(isa(batch.montage, 'omnibci.Montage') && batch.montage.id == "previous-cap");
-assert(batch.montage.channelIndex("IO") == 18 && batch.eeg_uv(18) == 18);
+assertMontageIndices(batch.montage.channelIndex("IO"), 18);
+assert(batch.eeg_uv(18) == 18);
 assert(isequal(batch.raw_counts, int32(1:32)));
 assert(isequal(batch.sample_indices, bitshift(uint64(1), 53) + uint64(1)));
 board.close();

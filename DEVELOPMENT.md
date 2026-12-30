@@ -44,6 +44,8 @@ MATLAB 的 `test_offline` 覆盖 MEX 调用、版本查询、空批次、八导�
 
 `test_montage_offline` 使用真实 MEX 验证设备别名、导联选择、通道类型和标记字段。两个 Montage 测试分别用 `missing` 和 `string(missing)` 检查离线和在线入口的异常标识。`test_montage_board` 模拟 JSON 解码后的空数组、标量和列向量，验证 `indicesByKind` 返回 1×K 的 double 行向量。该测试还在临时目录用模拟网关验证 `Board` 的输入校验，以及切换导联后读取旧批次时的映射、原始计数和大于 2^53 的样本序号。
 
+两个测试共用 `assertMontageIndices`。先用 `isa` 检查 `double`，再核对 1×K 形状、索引值和顺序。仅使用 `isequal` 会漏掉数值相等的整数类型。EasyCap 的 EMG 应返回 1×0，EOG 应返回标量 18，EEG 应返回 `[1:17 19:32]`。离线测试还检查按名称和物理通道查询的标量索引，以及 0 基与 1 基显示顺序的对应关系。
+
 以下测试各自使用独立 MATLAB 进程，避免已加载的 `omnibci.Board` 或网关干扰隔离测试。
 
 ```sh

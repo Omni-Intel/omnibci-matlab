@@ -4,6 +4,11 @@
 
 ## 构建与离线检查
 
+2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。Montage 索引回归通过。按[开发指南](DEVELOPMENT.md#验证)运行，未连接硬件。
+
+- 正常实现通过 26 项 Rust 测试、发布版 MEX 构建、6 个 MATLAB 离线脚本和独立进程的 `test_montage_board`。在线模拟与离线解析均验证 EMG、EOG、EEG 分别返回 1×0、1×1、1×31 的 `double`，EEG 索引按列号排列并跳过第 18 列。
+- 仅在隔离副本中注入故障。让 `Board.indicesByKind` 或 `Montage.indicesByKind` 将标量 18 转为 `uint32`，两个测试分别以 `test:IndexType` 失败。将离线 EEG 结果改为 31×1 列向量或反转索引顺序，分别触发 `test:IndexShape` 和 `test:IndexValues`。四种故障均被捕获。
+
 2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。Montage 缺失值与通道索引回归验证通过，未连接硬件。复现步骤见 [开发指南](DEVELOPMENT.md#验证)。
 
 - 在 `a51cd9c` 上运行新增用例，`resolveMontage("raw", missing)` 和模拟设备的 `board.channelIndex(missing)` 都因异常标识不符而失败。修复后，拓扑、导联 ID、TOML 文本和在线、离线通道名传入 `missing` 或 `string(missing)` 均抛出 `omnibci:Montage`。
