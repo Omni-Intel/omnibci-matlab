@@ -2,28 +2,41 @@ classdef TriggerController < handle
     %TRIGGERCONTROLLER Serial dispatch through the shared Rust SDK.
     % Success means host dispatch only, not receipt by the EEG device.
     % Read Board.readTriggers for device trigger-start timestamps.
+    properties (Constant)
+        DEFAULT_BAUD_RATE = uint32(10000)
+        EEG8_V1_BAUD_RATE = uint32(1200)
+        ESP32_8CH_BAUD_RATE = uint32(1200)
+    end
     properties (SetAccess = private)
         Port (1,1) string
+        BaudRate (1,1) uint32 = uint32(10000)
     end
     properties (Access = private)
         NativeHandle (1,1) uint64 = uint64(0)
     end
     methods (Access = private)
-        function obj = TriggerController(port, handle)
+        function obj = TriggerController(port, handle, baudRate)
             obj.Port = string(port);
             obj.NativeHandle = uint64(handle);
+            obj.BaudRate = uint32(baudRate);
         end
     end
     methods (Static)
-        function obj = connect(port, timeout)
+        function obj = connect(port, timeout, baudRate)
             if nargin < 2, timeout = 1; end
+            if nargin < 3, baudRate = omnibci.TriggerController.DEFAULT_BAUD_RATE; end
             port = string(port);
             if ~isscalar(port) || ismissing(port) || strlength(strtrim(port)) == 0
                 error('omnibci:InvalidPort', 'Port must be a nonempty scalar string.');
             end
             validateattributes(timeout, {'numeric'}, {'scalar','real','finite','positive','<=',60});
-            value = native(struct('command','trigger_connect','endpoint',char(port),'timeout',double(timeout)));
-            obj = omnibci.TriggerController(port, value.handle);
+            validateattributes(baudRate, {'numeric'}, {'scalar','real','finite','integer','positive','<=',4294967295});
+            value = native(struct( ...
+                'command', 'trigger_connect', ...
+                'endpoint', char(port), ...
+                'timeout', double(timeout), ...
+                'baud_rate', double(baudRate)));
+            obj = omnibci.TriggerController(port, value.handle, uint32(value.baud_rate));
         end
         function ports = availablePorts()
             % Enumerates candidates, not verified trigger generators.

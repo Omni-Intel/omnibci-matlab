@@ -4,6 +4,10 @@
 
 ## 构建与离线检查
 
+2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`2d815de`）审查修复后复验。重新构建 MEX，21 项 Rust 测试、格式检查、默认及 MEX 两组严格 Clippy 均通过。下列原有 MATLAB 离线测试和新增的独立进程 `test_impedance_scan` 均通过，Windows ZIP 解压自检与版本核对通过。回归测试覆盖 STM32 串口和 ESB 的噪声与坏帧统计、E73 BLE 内外层 CRC、模拟阻抗扫描的参数边界和零值保留，以及 ESB 探测取消。未连接硬件，未测量操作系统阻塞时的返回延迟。
+
+2026-12-30，Windows MATLAB R2023a，`omnibci-matlab` `0.4.0` 与 `omnibci-sdk` `0.6.1`（`2d815deee8029e26843a583b4406c66606439e8f`）。本条记录为纯软件/离线构建与验证（未连接物理硬件）：Windows MATLAB R2023a MEX 重新构建成功；18 项 Rust 单元测试、`cargo fmt --check` 与严格 Clippy（含 `--features mex`）均通过；MATLAB `test_offline`、`test_stm32_offline`、`test_trigger_controller`、`test_trigger_timing`、`test_sdk_061_sync`、独立进程 `test_installation` 以及 `windows-x64` 发布 ZIP 解压后的 `omnibci.selftest()` 与版本核对均通过。
+
 [发布包 v0.3.0](https://github.com/Omni-Intel/omnibci-matlab/releases/tag/v0.3.0) 覆盖 Windows x64、Linux x64、macOS x64 和 macOS arm64 的 MEX 构建。以下离线检查仅覆盖 Windows。
 
 SDK 0.5.1（`c5be885d801611ca82d093ea43baaf47e5790910`）的 MEX 已针对 Windows MATLAB R2023a 重新构建。9 项 Rust 单元测试、严格 Clippy 以及 MATLAB 的 `test_offline`、`test_stm32_offline`、`test_trigger_controller` 和 `test_trigger_timing` 均通过。本轮验证未连接设备。

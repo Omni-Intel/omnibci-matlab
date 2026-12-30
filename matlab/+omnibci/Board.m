@@ -7,33 +7,39 @@ classdef Board < handle
     %   Only one controlling process may own the device at a time.
     %
     %   Device types:
-    %     "esp32" - Eight-channel ADS1299, USB CDC or reliable BLE. Default.
-    %     "stm32" - 32-channel STM32 V3 over board USB CDC or E73 BLE.
-    %               Fixed SRB1; supports 250, 500 or 1000 Hz sample_rate_hz
-    %               (default 250 Hz) with compatible firmware. This binding
-    %               has no ESB dongle endpoint. Use board USB for 500 or
-    %               1000 Hz streaming. E73 BLE requires 2M TX/RX
-    %               and MTU >= 153. No automatic reconnect.
-    %               See TRIGGER.md for tested scope and remaining platform limits.
+    %     "esp32" / "eeg8"  - Eight-channel ADS1299, USB CDC or reliable BLE. Default.
+    %     "stm32" / "eeg32" - 32-channel STM32 V3 over board USB CDC, E73 BLE,
+    %                         or E73 ESB dongle ("esb://<port>?board=<id>").
+    %                         Fixed SRB1; supports 250, 500 or 1000 Hz
+    %                         sample_rate_hz (default 250 Hz) with compatible
+    %                         firmware. E73 BLE requires 2M TX/RX and MTU >= 153.
+    %                         No automatic reconnect.
     %
     %   Board Properties:
     %     Endpoint   - Read-only endpoint used to open the connection.
     %     DeviceType - Read-only "esp32" or "stm32" selected at connect.
     %
     %   Board Methods:
-    %     connect   - Open a device and wait for configuration readback.
-    %     discover  - List serial ports or scan for BLE devices.
-    %     version   - Query binding, SDK version and SDK revision.
-    %     snapshot  - Read cached session state and diagnostic counters.
-    %     getConfig - Read the cached frontend or STM32 configuration.
-    %     configure - Apply and verify device configuration while Ready.
-    %     start     - Start acquisition; STM32 waits for the firmware START
-    %                 acknowledgement, ESP32 for streaming readiness.
-    %     read      - Receive one variable-size sample batch.
-    %     readTriggers - Drain available STM32 hardware events independently.
-    %     stop      - Stop acquisition while preserving queued samples.
-    %     close     - Close the connection and release native resources.
-    %     delete    - Perform best-effort cleanup of the handle object.
+    %     connect         - Open a device and wait for configuration readback.
+    %     discover        - List serial ports or scan for BLE or ESB devices.
+    %     listDongles     - List attached E73 ESB USB dongles passively.
+    %     discoverDongles - Probe E73 ESB dongles and list reachable boards.
+    %     version         - Query binding, SDK version and SDK revision.
+    %     snapshot        - Read cached session state and diagnostic counters.
+    %     capabilities    - Query device capabilities (ESP32 or STM32).
+    %     sessionStatus   - Query ESP32 session status (empty on STM32).
+    %     getConfig       - Read the cached frontend or STM32 configuration.
+    %     configure       - Apply and verify device configuration while Ready.
+    %     enableTriggers  - Enable or disable hardware trigger event delivery.
+    %     setLeadOff      - Set ESP32 lead-off excitation mask (0..255).
+    %     scanImpedanceEsp32 - Run an ESP32 firmware impedance scan.
+    %     start           - Start acquisition; STM32 waits for the firmware START
+    %                       acknowledgement, ESP32 for streaming readiness.
+    %     read            - Receive one variable-size sample batch.
+    %     readTriggers    - Drain available hardware trigger events independently.
+    %     stop            - Stop acquisition while preserving queued samples.
+    %     close           - Close the connection and release native resources.
+    %     delete          - Perform best-effort cleanup of the handle object.
     %
     %   Example:
     %     ports = omnibci.Board.discover("serial");
@@ -92,7 +98,9 @@ classdef Board < handle
             %   from a MAC address. ESP32 and STM32 use different BLE
             %   services, so the device type must match the discovered board.
             %   STM32 serial endpoints use the board USB CDC port. Close
-            %   other applications using the device first.
+            %   other applications using the device first. ESB discovery and
+            %   connection share a budget within each call. Blocking OS calls
+            %   can delay return after cancellation.
             %   Invalid endpoints, device types, connection failures and
             %   timeouts raise omnibci:Device.
             %
@@ -106,59 +114,65 @@ classdef Board < handle
             arguments
                 endpoint (1,1) string
                 timeout (1,1) double {mustBePositive} = 15
-                deviceType (1,1) string {mustBeMember(deviceType, ["esp32", "stm32"])} = "esp32"
+                deviceType (1,1) string {mustBeMember(deviceType, ["esp32", "stm32", "eeg8", "eeg32"])} = "esp32"
             end
+            normalizedType = normalizeDeviceType(deviceType);
             result = native(struct( ...
                 'command', 'connect', ...
                 'endpoint', char(endpoint), ...
                 'timeout', timeout, ...
-                'device_type', char(deviceType)));
-            obj = omnibci.Board(endpoint, uint64(result.handle), deviceType);
+                'device_type', char(normalizedType)));
+            obj = omnibci.Board(endpoint, uint64(result.handle), normalizedType);
         end
         function devices = discover(transport, timeout, deviceType)
-            %DISCOVER List serial ports or scan for OmniBCI BLE devices.
+            %DISCOVER List serial ports or scan for OmniBCI BLE or ESB devices.
             %   PORTS = omnibci.Board.discover() or discover("serial")
             %   returns a column string array of serial:// endpoints.
-            %   Listing a port does not confirm that an OmniBCI board is
-            %   attached. Select the correct port before connecting.
+            %   DEVICES = omnibci.Board.discover("ble", TIMEOUT, DEVICETYPE)
+            %   scans for BLE devices ("esp32"/"eeg8" default, or "stm32"/"eeg32").
+            %   DEVICES = omnibci.Board.discover("esb", TIMEOUT, "stm32")
+            %   probes attached E73 ESB dongles and returns a flattened array
+            %   of reachable board structs (or [] if none). ESB is only
+            %   supported for "stm32"/"eeg32".
             %
-            %   DEVICES = omnibci.Board.discover("ble") scans for 10 seconds
-            %   using the ESP32 BLE service. DEVICES =
-            %   discover("ble", TIMEOUT) sets a finite scan timeout in
-            %   seconds, with 0 < TIMEOUT <= 60. DEVICES =
-            %   discover("ble", TIMEOUT, DEVICETYPE) selects "esp32"
-            %   (default) or "stm32"; the E73 STM32 board uses a different
-            %   BLE service and name. TIMEOUT and DEVICETYPE have no effect
-            %   on serial port enumeration.
-            %
-            %   BLE results are structs with endpoint, name, address and
-            %   rssi_dbm fields. Optional unavailable values are empty;
-            %   no results returns an empty array. Pass endpoint unchanged
-            %   to connect with the same DEVICETYPE. RSSI is in dBm.
-            %   Discovery does not open a session. Transport failures raise
-            %   omnibci:Device.
-            %
-            %   Example:
-            %     devices = omnibci.Board.discover("ble", 10, "stm32");
-            %     if ~isempty(devices)
-            %         disp(devices(1).endpoint);
-            %     end
-            %
-            %   See also omnibci.Board.connect.
+            %   See also omnibci.Board.connect, omnibci.Board.discoverDongles.
             arguments
-                transport (1,1) string {mustBeMember(transport, ["serial", "ble"])} = "serial"
+                transport (1,1) string {mustBeMember(transport, ["serial", "ble", "esb"])} = "serial"
                 timeout (1,1) double {mustBePositive} = 10
-                deviceType (1,1) string {mustBeMember(deviceType, ["esp32", "stm32"])} = "esp32"
+                deviceType (1,1) string {mustBeMember(deviceType, ["esp32", "stm32", "eeg8", "eeg32"])} = "esp32"
             end
+            normalizedType = normalizeDeviceType(deviceType);
             if transport == "serial"
                 ports = native(struct('command', 'serial_ports'));
                 devices = "serial://" + string(ports(:));
-            else
+            elseif transport == "ble"
                 devices = native(struct( ...
                     'command', 'discover_ble', ...
                     'timeout', timeout, ...
-                    'device_type', char(deviceType)));
+                    'device_type', char(normalizedType)));
+            else
+                if normalizedType ~= "stm32"
+                    error('omnibci:Configuration', ...
+                        'ESB discovery is only supported for stm32/eeg32 devices.');
+                end
+                dongles = omnibci.Board.discoverDongles(timeout);
+                devices = flattenDongleBoards(dongles);
             end
+        end
+        function dongles = listDongles()
+            %LISTDONGLES List attached E73 ESB USB dongles passively.
+            %   DONGLES = omnibci.Board.listDongles() returns candidate E73
+            %   ESB dongles without opening them.
+            dongles = native(struct('command', 'list_dongles'));
+        end
+        function dongles = discoverDongles(timeout)
+            %DISCOVERDONGLES Probe attached E73 ESB dongles and list boards.
+            %   TIMEOUT (default 10 seconds) covers all receivers. Cancellation
+            %   is cooperative. OS enumeration or blocking I/O may delay return.
+            arguments
+                timeout (1,1) double {mustBePositive} = 10
+            end
+            dongles = native(struct('command', 'discover_dongles', 'timeout', timeout));
         end
         function versions = version()
             %VERSION Return the loaded binding, SDK version and SDK revision.
@@ -210,6 +224,18 @@ classdef Board < handle
             %
             %   See also omnibci.Board.getConfig, omnibci.Board.read.
             snapshot = native(struct('command', 'snapshot', 'handle', obj.requireOpen()));
+        end
+        function caps = capabilities(obj)
+            %CAPABILITIES Query cached device capabilities.
+            %   CAPS = B.capabilities() returns a capability struct for
+            %   ESP32 or STM32, or empty if unavailable.
+            caps = native(struct('command', 'capabilities', 'handle', obj.requireOpen()));
+        end
+        function status = sessionStatus(obj)
+            %SESSIONSTATUS Query ESP32 session status.
+            %   STATUS = B.sessionStatus() returns the ESP32 session status
+            %   struct, or empty on STM32.
+            status = native(struct('command', 'session_status', 'handle', obj.requireOpen()));
         end
         function config = getConfig(obj)
             %GETCONFIG Return the cached device configuration.
@@ -288,15 +314,71 @@ classdef Board < handle
             arguments
                 obj (1,1) omnibci.Board
                 config (1,1) struct
-                timeout (1,1) double {mustBePositive} = 5
+                timeout (1,1) double {mustBePositive} = 12
             end
             if obj.DeviceType == "stm32"
                 config = validateStm32Config(config);
             else
-                validateEsp32Config(config);
+                config = validateEsp32Config(config);
             end
             config = rmfieldIfPresent(config, 'verified');
             native(struct('command', 'configure', 'handle', obj.requireOpen(), 'config', config, 'timeout', timeout));
+        end
+        function enableTriggers(obj, enabled)
+            %ENABLETRIGGERS Enable or disable hardware trigger event delivery.
+            %   B.enableTriggers() enables hardware trigger events.
+            %   B.enableTriggers(ENABLED) passes a scalar logical.
+            if nargin < 2
+                enabled = true;
+            end
+            if ~islogical(enabled) || ~isscalar(enabled)
+                error('omnibci:Configuration', 'enabled must be a scalar logical.');
+            end
+            native(struct('command', 'enable_triggers', 'handle', obj.requireOpen(), 'enabled', enabled));
+        end
+        function setLeadOff(obj, mask, timeout)
+            %SETLEADOFF Set ESP32 lead-off excitation mask (0..255).
+            %   B.setLeadOff(MASK) applies MASK with a 5-second timeout.
+            %   B.setLeadOff(MASK, TIMEOUT) sets the timeout in seconds.
+            arguments
+                obj (1,1) omnibci.Board
+                mask (1,1) double {mustBeReal, mustBeFinite, mustBeInteger, mustBeGreaterThanOrEqual(mask, 0), mustBeLessThanOrEqual(mask, 255)}
+                timeout (1,1) double {mustBePositive} = 5
+            end
+            native(struct('command', 'set_lead_off', 'handle', obj.requireOpen(), 'mask', uint8(mask), 'timeout', timeout));
+        end
+        function result = scanImpedanceEsp32(obj, mask, seriesKohm, timeout)
+            %SCANIMPEDANCEESP32 Run an ESP32 firmware impedance scan.
+            %   RESULT = B.scanImpedanceEsp32() scans enabled channels using
+            %   the default series resistance and a 20-second timeout.
+            %   RESULT = B.scanImpedanceEsp32(MASK, SERIESKOHM, TIMEOUT)
+            %   overrides optional MASK (integer 1..255 or []), SERIESKOHM
+            %   (0..1000 kOhm or []), and TIMEOUT (default 20s).
+            %
+            %   When RESULT.supported is true, values_kohm and amplitudes_uv
+            %   are normalized to 1-by-8 double row vectors with NaN for
+            %   unmeasured channels and 0.0 preserved for valid zero readings.
+            if nargin < 2, mask = []; end
+            if nargin < 3, seriesKohm = []; end
+            if nargin < 4, timeout = 20; end
+            validateattributes(timeout, {'numeric'}, {'scalar', 'real', 'finite', 'positive', '<=', 60});
+            request = struct( ...
+                'command', 'scan_impedance_esp32', ...
+                'handle', obj.requireOpen(), ...
+                'timeout', double(timeout));
+            if ~isempty(mask)
+                validateattributes(mask, {'numeric'}, {'scalar', 'real', 'finite', 'integer', '>=', 1, '<=', 255});
+                request.mask = uint8(mask);
+            end
+            if ~isempty(seriesKohm)
+                validateattributes(seriesKohm, {'numeric'}, {'scalar', 'real', 'finite', '>=', 0, '<=', 1000});
+                request.series_kohm = double(seriesKohm);
+            end
+            result = native(request);
+            if isstruct(result) && isfield(result, 'supported') && islogical(result.supported) && result.supported
+                result.values_kohm = normalizeImpedanceVector(result.values_kohm);
+                result.amplitudes_uv = normalizeImpedanceVector(result.amplitudes_uv);
+            end
         end
         function start(obj, timeout)
             %START Start acquisition and wait for the firmware START acknowledgement.
@@ -476,13 +558,69 @@ classdef Board < handle
     end
 end
 
+function normalized = normalizeDeviceType(deviceType)
+if deviceType == "eeg8"
+    normalized = "esp32";
+elseif deviceType == "eeg32"
+    normalized = "stm32";
+else
+    normalized = deviceType;
+end
+end
+
+function boards = flattenDongleBoards(dongles)
+boards = [];
+if isempty(dongles)
+    return
+end
+if iscell(dongles)
+    items = dongles;
+else
+    items = num2cell(dongles);
+end
+collected = {};
+for k = 1:numel(items)
+    dongle = items{k};
+    if isstruct(dongle) && isfield(dongle, 'boards') && ~isempty(dongle.boards)
+        if iscell(dongle.boards)
+            for j = 1:numel(dongle.boards)
+                collected{end+1} = dongle.boards{j}; %#ok<AGROW>
+            end
+        else
+            for j = 1:numel(dongle.boards)
+                collected{end+1} = dongle.boards(j); %#ok<AGROW>
+            end
+        end
+    end
+end
+if ~isempty(collected)
+    boards = vertcat(collected{:});
+end
+end
+
+function values = normalizeImpedanceVector(raw)
+values = nan(1, 8);
+if iscell(raw)
+    n = min(numel(raw), 8);
+    for k = 1:n
+        item = raw{k};
+        if ~isempty(item) && isnumeric(item) && isscalar(item)
+            values(k) = double(item);
+        end
+    end
+elseif isnumeric(raw)
+    n = min(numel(raw), 8);
+    values(1:n) = double(raw(1:n));
+end
+end
+
 function config = rmfieldIfPresent(config, field)
 if isfield(config, field)
     config = rmfield(config, field);
 end
 end
 
-function validateEsp32Config(config)
+function config = validateEsp32Config(config)
 if isfield(config, 'loff_mask')
     error('omnibci:Configuration', 'loff_mask is only valid for STM32 devices.');
 end
@@ -493,6 +631,15 @@ if ~all(isfield(config, required))
 end
 if numel(config.gains) ~= 8 || ~all(ismember(config.gains, [1 2 4 6 8 12 24]))
     error('omnibci:Configuration', 'gains must contain eight valid ADS1299 gains.');
+end
+if isfield(config, 'sample_rate_hz')
+    rate = config.sample_rate_hz;
+    if ~isscalar(rate) || ~isnumeric(rate) || ~isreal(rate) || ...
+            ~isfinite(rate) || ~ismember(rate, [250 500 1000 2000])
+        error('omnibci:Configuration', ...
+            'sample_rate_hz must be 250, 500, 1000, or 2000.');
+    end
+    config.sample_rate_hz = uint16(rate);
 end
 end
 

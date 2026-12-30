@@ -3,16 +3,23 @@
 //! ESP32 sessions use the SDK's synchronous `session::Device`; STM32/E73 sessions
 //! use the SDK synchronous owner re-exported by [`stm32_session`], which wraps low-level
 //! transport spawn APIs. Neither path reimplements a wire protocol here.
+mod e73_decode;
+mod esb;
 mod stm32_session;
 mod trigger;
 
 use omnibci_sdk::{
     ADS_CHANNELS, SDK_VERSION,
     acquisition::SampleDecoder,
-    device_control::frontend,
-    protocol::FrontendConfig,
-    session::{Device, Samples, discover_ble, serial_ports},
-    stm32::Configuration as Stm32Configuration,
+    device_control::{
+        frontend,
+        impedance::{SERIES_SRB1_KOHM, SERIES_SRB2_KOHM},
+    },
+    protocol::{FrontendConfig, oddp::Route},
+    session::{
+        Device, Error as SessionError, MeasurementState, Samples, State, discover_ble, serial_ports,
+    },
+    stm32::{Configuration as Stm32Configuration, Stm32Capabilities},
     transport::{ComponentFirmware, DeviceMetadata},
 };
 use serde::Deserialize;
@@ -22,14 +29,14 @@ use std::{
     ffi::{CStr, CString, c_char},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(feature = "mex")]
 mod mex;
 
 /// SDK baseline compiled into the binding. Update together with the SDK submodule.
-const SDK_REVISION: &str = "c5be885d801611ca82d093ea43baaf47e5790910";
+const SDK_REVISION: &str = "2d815deee8029e26843a583b4406c66606439e8f";
 
 #[derive(Deserialize)]
 struct Request {
@@ -45,11 +52,21 @@ struct Request {
     #[serde(default)]
     device_type: Option<String>,
     #[serde(default)]
+    transport: Option<String>,
+    #[serde(default)]
     config: Option<Value>,
     #[serde(default)]
     bytes: Vec<u8>,
     #[serde(default)]
-    gains: Option<[u8; ADS_CHANNELS]>,
+    gains: Option<Vec<u8>>,
+    #[serde(default)]
+    baud_rate: Option<u32>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    mask: Option<u8>,
+    #[serde(default)]
+    series_kohm: Option<f64>,
 }
 
 /// ESP32 ADS1299 frontend configuration. `deny_unknown_fields` prevents
@@ -66,6 +83,8 @@ struct ConfigInput {
     bias_mask: u8,
     srb2_mask: u8,
     gains: [u8; ADS_CHANNELS],
+    #[serde(default)]
+    sample_rate_hz: Option<u16>,
     /// Accepted and ignored, whatever its JSON representation.
     #[serde(default, rename = "verified")]
     _verified: Option<Value>,
@@ -80,6 +99,7 @@ impl From<ConfigInput> for FrontendConfig {
             bias_mask,
             srb2_mask,
             gains,
+            sample_rate_hz: _,
             _verified: _,
         } = value;
         Self {
@@ -180,7 +200,10 @@ impl Backend {
     }
     fn read(&mut self, timeout: Duration) -> Result<Samples, String> {
         match self {
-            Self::Esp32(device) => device.read(timeout).map_err(|e| e.to_string()),
+            Self::Esp32(device) => match device.snapshot().measurement {
+                MeasurementState::Idle => device.read(timeout).map_err(|e| e.to_string()),
+                _ => device.read_impedance(timeout).map_err(|e| e.to_string()),
+            },
             Self::Stm32(device) => device.read(timeout).map_err(|e| e.to_string()),
         }
     }
@@ -189,8 +212,29 @@ impl Backend {
             Self::Esp32(device) => {
                 let config: ConfigInput = serde_json::from_value(config)
                     .map_err(|e| format!("invalid ESP32 configuration: {e}"))?;
+                let sample_rate_hz = config.sample_rate_hz;
+                let frontend: FrontendConfig = config.into();
+                frontend::validate_config(&frontend)
+                    .map_err(|e| format!("invalid ESP32 configuration: {e}"))?;
+                if let Some(rate) = sample_rate_hz
+                    && !matches!(rate, 250 | 500 | 1000 | 2000)
+                {
+                    return Err("sample_rate_hz must be 250, 500, 1000, or 2000".into());
+                }
+                let deadline = Instant::now() + timeout;
+                if let Some(rate) = sample_rate_hz
+                    && usize::from(rate) != device.snapshot().sample_rate_hz
+                {
+                    device
+                        .set_sample_rate(usize::from(rate), timeout)
+                        .map_err(|e| e.to_string())?;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(SessionError::Timeout.to_string());
+                }
                 device
-                    .configure(config.into(), timeout)
+                    .configure(frontend, remaining)
                     .map_err(|e| e.to_string())
             }
             Self::Stm32(device) => {
@@ -212,7 +256,9 @@ impl Backend {
                 json!({
                     "state": format!("{:?}", snapshot.state),
                     "metadata": snapshot.metadata.map(metadata_json),
-                    "config": snapshot.config.map(config_json),
+                    "config": snapshot.config.map(|c| config_json(c, snapshot.sample_rate_hz)),
+                    "sample_rate_hz": snapshot.sample_rate_hz,
+                    "measurement": format!("{:?}", snapshot.measurement),
                     "generation": snapshot.generation.to_string(),
                     "samples": snapshot.samples.to_string(),
                     "missing_samples": snapshot.missing_samples.to_string(),
@@ -242,6 +288,147 @@ impl Backend {
             }
         }
     }
+    fn capabilities(&self) -> Value {
+        match self {
+            Self::Esp32(device) => {
+                let caps = device.capabilities();
+                json!({
+                    "board": format!("{:?}", caps.board).to_lowercase(),
+                    "board_id": caps.board_id,
+                    "uid": caps.uid,
+                    "protocol_mode": caps.protocol_mode,
+                    "writable": caps.writable,
+                    "channels": caps.channels,
+                    "sample_rates": caps.sample_rates,
+                    "gains": caps.gains,
+                    "per_channel_gain": caps.per_channel_gain,
+                    "srb2_supported": caps.srb2_supported,
+                    "input_modes": caps.input_modes,
+                    "bias_modes": caps.bias_modes,
+                    "live_loff": caps.live_loff,
+                    "impedance": caps.impedance,
+                    "trigger_input": caps.trigger_input,
+                    "trigger_usb": caps.trigger_usb,
+                    "trigger_ble": caps.trigger_ble,
+                    "ble_codecs": caps.ble_codecs,
+                    "ble_format_eeg": caps.ble_format(false),
+                    "ble_format_triggers": caps.ble_format(true),
+                })
+            }
+            Self::Stm32(device) => match device.capabilities() {
+                None => Value::Null,
+                Some(caps) => stm32_capabilities_json(&caps),
+            },
+        }
+    }
+    fn session_status(&self) -> Value {
+        match self {
+            Self::Esp32(device) => json!(device.get_status()),
+            Self::Stm32(_) => Value::Null,
+        }
+    }
+    fn enable_triggers(&mut self, enabled: bool) -> Result<(), String> {
+        match self {
+            Self::Esp32(device) => device
+                .enable_trigger_events(enabled)
+                .map_err(|e| e.to_string()),
+            Self::Stm32(device) => {
+                if !enabled {
+                    return Err("STM32 hardware trigger events are always enabled".into());
+                }
+                if device.snapshot().state != State::Ready {
+                    return Err(SessionError::InvalidState.to_string());
+                }
+                Ok(())
+            }
+        }
+    }
+    fn read_triggers(&mut self) -> Result<Value, String> {
+        match self {
+            Self::Stm32(device) => {
+                let (generation, events) = device.read_triggers().map_err(|e| e.to_string())?;
+                Ok(triggers_json(generation, &events))
+            }
+            Self::Esp32(device) => {
+                let mut events = Vec::new();
+                let mut last_generation = device.snapshot().generation;
+                loop {
+                    match device.read_trigger_events(Duration::ZERO) {
+                        Ok(batch) => {
+                            last_generation = batch.generation;
+                            for event in &batch.events {
+                                events.push(trigger_event_json(batch.generation, event));
+                            }
+                        }
+                        Err(SessionError::Timeout) => break,
+                        Err(err) => {
+                            if events.is_empty() {
+                                return Err(err.to_string());
+                            }
+                            break;
+                        }
+                    }
+                }
+                Ok(json!({
+                    "generation": last_generation.to_string(),
+                    "events": events,
+                }))
+            }
+        }
+    }
+    fn set_lead_off(&mut self, mask: u8, timeout: Duration) -> Result<(), String> {
+        match self {
+            Self::Esp32(device) => device
+                .set_lead_off(mask, timeout)
+                .map_err(|e| e.to_string()),
+            Self::Stm32(_) => Err("set_lead_off is only supported for ESP32 devices".into()),
+        }
+    }
+    fn scan_impedance_esp32(
+        &mut self,
+        mask: Option<u8>,
+        series_kohm: Option<f64>,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        match self {
+            Self::Esp32(device) => {
+                let config = device
+                    .snapshot()
+                    .config
+                    .ok_or("ESP32 configuration is not yet confirmed")?;
+                let mask = mask.unwrap_or(config.enabled_mask);
+                let series_kohm = series_kohm.unwrap_or(if config.reference == 1 {
+                    SERIES_SRB2_KOHM
+                } else {
+                    SERIES_SRB1_KOHM
+                });
+                match device
+                    .scan_impedance_esp32(mask, series_kohm, timeout)
+                    .map_err(|e| e.to_string())?
+                {
+                    None => Ok(json!({
+                        "supported": false,
+                        "mask": mask,
+                        "series_kohm": series_kohm,
+                    })),
+                    Some(scan) => Ok(json!({
+                        "supported": true,
+                        "mask": mask,
+                        "series_kohm": series_kohm,
+                        "values_kohm": &scan.values_kohm[..8],
+                        "amplitudes_uv": &scan.amplitudes_uv[..8],
+                        "open_mask": scan.open_mask,
+                        "clipped_mask": scan.clipped_mask,
+                        "unmeasured_mask": scan.unmeasured_mask,
+                        "round": scan.round,
+                    })),
+                }
+            }
+            Self::Stm32(_) => {
+                Err("scan_impedance_esp32 is only supported for ESP32 devices".into())
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -264,20 +451,58 @@ fn duration(seconds: Option<f64>, default: f64) -> Result<Duration, String> {
     Ok(Duration::from_secs_f64(value))
 }
 
-fn selected_device_type(value: Option<&str>) -> Result<&str, String> {
-    let value = value.unwrap_or("esp32");
-    match value {
-        "esp32" | "stm32" => Ok(value),
-        _ => Err("device_type must be esp32 or stm32".into()),
+fn selected_device_type(
+    value: Option<&str>,
+    default: &'static str,
+) -> Result<&'static str, String> {
+    match value.unwrap_or(default) {
+        "esp32" | "eeg8" => Ok("esp32"),
+        "stm32" | "eeg32" => Ok("stm32"),
+        _ => Err("device_type must be esp32, stm32, eeg8, or eeg32".into()),
     }
 }
 
-fn config_json(config: FrontendConfig) -> Value {
+fn selected_transport(value: Option<&str>) -> Result<&'static str, String> {
+    match value.unwrap_or("serial") {
+        "serial" => Ok("serial"),
+        "ble" => Ok("ble"),
+        "esb" => Ok("esb"),
+        _ => Err("transport must be serial, ble, or esb".into()),
+    }
+}
+
+fn config_json(config: FrontendConfig, sample_rate_hz: usize) -> Value {
     json!({
         "reference": config.reference, "mode": config.mode,
         "enabled_mask": config.enabled_mask, "bias_mask": config.bias_mask,
         "srb2_mask": config.srb2_mask, "gains": config.gains,
+        "sample_rate_hz": sample_rate_hz,
         "verified": config.verified
+    })
+}
+
+fn stm32_capabilities_json(caps: &Stm32Capabilities) -> Value {
+    let route = match caps.route {
+        Route::Usb => "usb",
+        Route::E73Ble => "ble",
+        Route::Esb => "esb",
+        _ => "other",
+    };
+    let table_revisions: Vec<Value> = caps
+        .table_revisions
+        .iter()
+        .map(|(&target, &revision)| json!({"target": target, "revision": revision}))
+        .collect();
+    json!({
+        "route": route,
+        "table_revisions": table_revisions,
+        "sample_rates": caps.sample_rates,
+        "impedance_scan": caps.impedance_scan,
+        "impedance_continuous": caps.impedance_continuous,
+        "live_loff": caps.live_loff,
+        "battery_voltage": caps.battery_voltage,
+        "sd_status": caps.sd_status,
+        "sd_control": caps.sd_control,
     })
 }
 
@@ -384,33 +609,42 @@ fn samples_json(
 
 fn execute(req: Request) -> Result<Value, String> {
     #[cfg(all(feature = "mex", target_os = "windows"))]
-    if matches!(req.command.as_str(), "connect" | "discover_ble") {
+    if matches!(
+        req.command.as_str(),
+        "connect" | "discover_ble" | "discover_dongles"
+    ) {
         mex::retain_for_background_work()?;
     }
     if req.command.starts_with("trigger_") {
         return trigger::execute(req);
     }
     match req.command.as_str() {
-        "read_triggers" => {
-            let mut registry = registry().lock().map_err(|e| e.to_string())?;
-            match registry
-                .devices
-                .get_mut(&req.handle)
-                .ok_or("invalid device handle")?
-            {
-                Backend::Stm32(device) => {
-                    let (generation, events) = device.read_triggers().map_err(|e| e.to_string())?;
-                    Ok(triggers_json(generation, &events))
-                }
-                Backend::Esp32(_) => {
-                    Err("hardware trigger polling currently requires STM32".into())
-                }
-            }
-        }
         "decode_triggers" => {
-            let mut parser = omnibci_sdk::stm32::Parser::default();
-            parser.feed(&req.bytes, &[24; 32]);
-            Ok(triggers_json(0, &parser.events))
+            let device_type = selected_device_type(req.device_type.as_deref(), "stm32")?;
+            let transport = selected_transport(req.transport.as_deref())?;
+            if device_type == "esp32" && transport == "esb" {
+                return Err("ESB transport is only supported for STM32/E73 devices".into());
+            }
+            match device_type {
+                "stm32" => {
+                    let unwrapped;
+                    let data = if transport == "ble" {
+                        unwrapped = e73_decode::unwrap_capture(&req.bytes)?;
+                        unwrapped.records.as_slice()
+                    } else {
+                        req.bytes.as_slice()
+                    };
+                    let mut parser = omnibci_sdk::stm32::Parser::default();
+                    parser.feed(data, &[24; 32]);
+                    Ok(triggers_json(0, &parser.events))
+                }
+                "esp32" => {
+                    let mut decoder = SampleDecoder::default();
+                    let result = decoder.feed(&req.bytes, transport == "ble");
+                    Ok(triggers_json(0, &result.triggers))
+                }
+                _ => unreachable!(),
+            }
         }
         "dispose" => {
             // Destruction must release the registry entry even when a session
@@ -433,8 +667,13 @@ fn execute(req: Request) -> Result<Value, String> {
             "sdk_revision": SDK_REVISION
         })),
         "serial_ports" => Ok(json!(serial_ports().map_err(|e| e.to_string())?)),
+        "list_dongles" => esb::list_dongles().map_err(|e| e.to_string()),
+        "discover_dongles" => {
+            let timeout = duration(req.timeout, 10.0)?;
+            esb::discover_dongles(timeout).map_err(|e| e.to_string())
+        }
         "discover_ble" => {
-            let device_type = selected_device_type(req.device_type.as_deref())?;
+            let device_type = selected_device_type(req.device_type.as_deref(), "esp32")?;
             let timeout = duration(req.timeout, 10.0)?;
             let devices = match device_type {
                 "esp32" => discover_ble(timeout),
@@ -445,30 +684,42 @@ fn execute(req: Request) -> Result<Value, String> {
             Ok(json!(
                 devices
                     .into_iter()
-                    .map(|d| json!({
-                        "endpoint": format!("ble://{}", d.key), "name": d.name,
-                        "address": d.address, "rssi_dbm": d.rssi_dbm
-                    }))
+                    .map(|d| {
+                        let peripheral_uuid = d.ble_peripheral_uuid();
+                        let display_address = d.display_address();
+                        json!({
+                            "endpoint": format!("ble://{}", d.key),
+                            "name": d.name,
+                            "address": d.address,
+                            "peripheral_uuid": peripheral_uuid,
+                            "display_address": display_address,
+                            "rssi_dbm": d.rssi_dbm
+                        })
+                    })
                     .collect::<Vec<_>>()
             ))
         }
         "connect" => {
-            let device_type = selected_device_type(req.device_type.as_deref())?;
+            let device_type = selected_device_type(req.device_type.as_deref(), "esp32")?;
             let timeout = duration(req.timeout, 15.0)?;
             let (kind, address) = req
                 .endpoint
                 .split_once("://")
-                .ok_or("endpoint must start with serial:// or ble://")?;
+                .ok_or("endpoint must start with serial://, ble://, or esb://")?;
             if address.is_empty() {
                 return Err("device address is empty".into());
             }
             let device = match (device_type, kind) {
                 ("esp32", "serial") => Device::connect_serial(address, timeout).map(Backend::Esp32),
                 ("esp32", "ble") => Device::connect_ble(address, timeout).map(Backend::Esp32),
+                ("esp32", "esb") => {
+                    return Err("ESB transport is only supported for STM32/E73 devices".into());
+                }
                 ("stm32", "serial") | ("stm32", "ble") => {
                     stm32_session::Device::connect(kind, address, timeout).map(Backend::Stm32)
                 }
-                _ => return Err("endpoint must start with serial:// or ble://".into()),
+                ("stm32", "esb") => esb::connect(address, timeout).map(Backend::Stm32),
+                _ => return Err("endpoint must start with serial://, ble://, or esb://".into()),
             }
             .map_err(|e| e.to_string())?;
             let mut state = registry().lock().map_err(|e| e.to_string())?;
@@ -481,30 +732,115 @@ fn execute(req: Request) -> Result<Value, String> {
             Ok(json!({"handle": handle}))
         }
         "decode_frames" => {
-            // Offline decoding remains the eight-channel ESP32 ADS1299 path.
-            let gains = req.gains.unwrap_or([24; ADS_CHANNELS]);
-            frontend::validate_gains(&gains).map_err(str::to_owned)?;
-            let mut decoder = SampleDecoder {
-                scale: gains.map(|gain| omnibci_sdk::lsb_uv(f32::from(gain))),
-                ..Default::default()
-            };
-            let frames = decoder.feed(&req.bytes, false).frames;
-            Ok(json!({
-                "eeg_uv": frames.iter().map(|f| &f.values_uv).collect::<Vec<_>>(),
-                "raw_counts": frames.iter().map(|f| &f.raw_counts).collect::<Vec<_>>(),
-                "sequence": frames.iter().map(|f| f.sequence).collect::<Vec<_>>(),
-                "valid": frames.iter().map(|f| f.valid).collect::<Vec<_>>(),
-                "mode": frames.iter().map(|f| f.mode).collect::<Vec<_>>(),
-                "source_timestamp_us": frames.iter().map(|f| f.source_timestamp_us.unwrap_or(0)).collect::<Vec<_>>(),
-                "source_timestamp_valid": frames.iter().map(|f| f.source_timestamp_us.is_some()).collect::<Vec<_>>(),
-                "status": frames.iter().map(|f| &f.status).collect::<Vec<_>>(),
-                "crc_errors": decoder.parser.crc_bad,
-                "sync_drop": decoder.parser.sync_drop,
-                "channel_count": ADS_CHANNELS,
-                "status_bytes": 3
-            }))
+            let device_type = selected_device_type(req.device_type.as_deref(), "esp32")?;
+            let transport = selected_transport(req.transport.as_deref())?;
+            if device_type == "esp32" && transport == "esb" {
+                return Err("ESB transport is only supported for STM32/E73 devices".into());
+            }
+            match device_type {
+                "esp32" => {
+                    let gains: [u8; ADS_CHANNELS] = match req.gains {
+                        Some(v) => v.try_into().map_err(|_| {
+                            format!("ESP32 gains must have exactly {ADS_CHANNELS} elements")
+                        })?,
+                        None => [24; ADS_CHANNELS],
+                    };
+                    frontend::validate_gains(&gains).map_err(str::to_owned)?;
+                    let mut decoder = SampleDecoder {
+                        scale: gains.map(|gain| omnibci_sdk::lsb_uv(f32::from(gain))),
+                        ..Default::default()
+                    };
+                    let frames = decoder.feed(&req.bytes, transport == "ble").frames;
+                    Ok(json!({
+                        "eeg_uv": frames.iter().map(|f| &f.values_uv).collect::<Vec<_>>(),
+                        "raw_counts": frames.iter().map(|f| &f.raw_counts).collect::<Vec<_>>(),
+                        "sequence": frames.iter().map(|f| f.sequence).collect::<Vec<_>>(),
+                        "valid": frames.iter().map(|f| f.valid).collect::<Vec<_>>(),
+                        "mode": frames.iter().map(|f| f.mode).collect::<Vec<_>>(),
+                        "source_timestamp_us": frames.iter().map(|f| f.source_timestamp_us.unwrap_or(0)).collect::<Vec<_>>(),
+                        "source_timestamp_valid": frames.iter().map(|f| f.source_timestamp_us.is_some()).collect::<Vec<_>>(),
+                        "status": frames.iter().map(|f| &f.status).collect::<Vec<_>>(),
+                        "crc_errors": decoder.parser.crc_bad,
+                        "sync_drop": decoder.parser.sync_drop,
+                        "channel_count": ADS_CHANNELS,
+                        "status_bytes": 3
+                    }))
+                }
+                "stm32" => {
+                    let gains: [u8; 32] = match req.gains {
+                        Some(v) => v
+                            .try_into()
+                            .map_err(|_| "STM32 gains must have exactly 32 elements".to_owned())?,
+                        None => [24; 32],
+                    };
+                    if gains.iter().any(|g| ![1, 2, 4, 6, 8, 12, 24].contains(g)) {
+                        return Err("invalid STM32 gains".into());
+                    }
+                    let capture = if transport == "ble" {
+                        Some(e73_decode::unwrap_capture(&req.bytes)?)
+                    } else {
+                        None
+                    };
+                    let data = capture
+                        .as_ref()
+                        .map_or(req.bytes.as_slice(), |c| c.records.as_slice());
+                    let mut parser = omnibci_sdk::stm32::Parser::default();
+                    let frames = parser.feed(data, &gains);
+                    const RATE_CODE_OFFSET: usize = 124;
+                    let mut rate_codes = parser.data_packets.iter().map(|p| p[RATE_CODE_OFFSET]);
+                    let code = rate_codes.next().unwrap_or(0);
+                    if rate_codes.any(|other| other != code) {
+                        return Err(
+                            "STM32 capture contains mixed sample rates; decode each rate separately"
+                                .into(),
+                        );
+                    }
+                    let sample_rate_hz = match code {
+                        1 => 500,
+                        2 => 1000,
+                        _ => omnibci_sdk::FS,
+                    };
+                    let eeg_uv: Vec<Vec<f32>> = frames
+                        .iter()
+                        .map(|frame| {
+                            frame
+                                .values_uv
+                                .iter()
+                                .map(|value| if value.is_finite() { *value } else { 0.0 })
+                                .collect()
+                        })
+                        .collect();
+                    Ok(json!({
+                        "eeg_uv": eeg_uv,
+                        "raw_counts": frames.iter().map(|f| &f.raw_counts).collect::<Vec<_>>(),
+                        "sequence": frames.iter().map(|f| f.sequence).collect::<Vec<_>>(),
+                        "valid": frames.iter().map(|f| f.valid).collect::<Vec<_>>(),
+                        "mode": frames.iter().map(|f| f.mode).collect::<Vec<_>>(),
+                        "source_timestamp_us": frames.iter().map(|f| f.source_timestamp_us.unwrap_or(0)).collect::<Vec<_>>(),
+                        "source_timestamp_valid": frames.iter().map(|f| f.source_timestamp_us.is_some()).collect::<Vec<_>>(),
+                        "status": frames.iter().map(|f| &f.status).collect::<Vec<_>>(),
+                        "crc_errors": parser.crc_bad + capture.as_ref().map_or(0, |c| c.crc_errors),
+                        "sync_drop": parser.sync_drop + capture.as_ref().map_or(0, |c| c.sync_drop),
+                        "channel_count": 32,
+                        "status_bytes": 12,
+                        "sample_rate_hz": sample_rate_hz
+                    }))
+                }
+                _ => unreachable!(),
+            }
         }
-        "snapshot" | "start" | "stop" | "configure" | "read" | "close" => {
+        "snapshot"
+        | "capabilities"
+        | "session_status"
+        | "start"
+        | "stop"
+        | "configure"
+        | "read"
+        | "close"
+        | "enable_triggers"
+        | "read_triggers"
+        | "set_lead_off"
+        | "scan_impedance_esp32" => {
             let mut state = registry().lock().map_err(|e| e.to_string())?;
             let device = state
                 .devices
@@ -512,6 +848,8 @@ fn execute(req: Request) -> Result<Value, String> {
                 .ok_or("invalid or closed handle")?;
             match req.command.as_str() {
                 "snapshot" => Ok(device.snapshot()),
+                "capabilities" => Ok(device.capabilities()),
+                "session_status" => Ok(device.session_status()),
                 "start" => {
                     device.start(duration(req.timeout, 5.0)?)?;
                     Ok(json!(true))
@@ -522,7 +860,7 @@ fn execute(req: Request) -> Result<Value, String> {
                 }
                 "configure" => {
                     let config = req.config.ok_or("config is required")?;
-                    device.configure(config, duration(req.timeout, 5.0)?)?;
+                    device.configure(config, duration(req.timeout, 12.0)?)?;
                     Ok(json!(true))
                 }
                 "read" => {
@@ -537,6 +875,22 @@ fn execute(req: Request) -> Result<Value, String> {
                     state.devices.remove(&req.handle);
                     Ok(json!(true))
                 }
+                "enable_triggers" => {
+                    let enabled = req.enabled.unwrap_or(true);
+                    device.enable_triggers(enabled)?;
+                    Ok(json!(true))
+                }
+                "read_triggers" => device.read_triggers(),
+                "set_lead_off" => {
+                    let mask = req.mask.ok_or("mask is required")?;
+                    device.set_lead_off(mask, duration(req.timeout, 5.0)?)?;
+                    Ok(json!(true))
+                }
+                "scan_impedance_esp32" => device.scan_impedance_esp32(
+                    req.mask,
+                    req.series_kohm,
+                    duration(req.timeout, 20.0)?,
+                ),
                 _ => unreachable!(),
             }
         }
@@ -580,18 +934,33 @@ pub unsafe extern "C" fn omnibci_free(response: *mut c_char) {
     }
 }
 
+fn trigger_event_json(
+    generation: u64,
+    event: &omnibci_sdk::protocol::EegTrigger,
+) -> serde_json::Value {
+    serde_json::json!({
+        "code": event.code,
+        "sequence": event.sequence,
+        "source_timestamp_ms": event.source_timestamp_ms,
+        "generation": generation.to_string(),
+        "timing": event.timing.as_ref().map(|timing| serde_json::json!({
+            "trigger_timestamp_us": timing.trigger_timestamp_us.to_string(),
+            "anchor_timestamp_us": timing.anchor_timestamp_us
+        }))
+    })
+}
+
 fn triggers_json(
     generation: u64,
     events: &[omnibci_sdk::protocol::EegTrigger],
 ) -> serde_json::Value {
-    serde_json::json!({"generation": generation.to_string(), "events": events.iter().map(|event| {
-        serde_json::json!({"code":event.code,"sequence":event.sequence,
-            "source_timestamp_ms":event.source_timestamp_ms,
-            "timing":event.timing.as_ref().map(|timing| serde_json::json!({
-                "trigger_timestamp_us": timing.trigger_timestamp_us.to_string(),
-                "anchor_timestamp_us":timing.anchor_timestamp_us
-            }))})
-    }).collect::<Vec<_>>()})
+    serde_json::json!({
+        "generation": generation.to_string(),
+        "events": events
+            .iter()
+            .map(|event| trigger_event_json(generation, event))
+            .collect::<Vec<_>>()
+    })
 }
 
 #[cfg(test)]
@@ -834,5 +1203,131 @@ mod tests {
         let mut samples = stm32_samples();
         samples.frames[0].raw_counts = None;
         assert!(samples_json(&samples, 32, 12).is_err());
+    }
+
+    #[test]
+    fn device_type_aliases_and_transport_validation() {
+        assert_eq!(selected_device_type(None, "esp32").unwrap(), "esp32");
+        assert_eq!(
+            selected_device_type(Some("eeg8"), "stm32").unwrap(),
+            "esp32"
+        );
+        assert_eq!(
+            selected_device_type(Some("eeg32"), "esp32").unwrap(),
+            "stm32"
+        );
+        assert_eq!(
+            selected_device_type(Some("stm32"), "esp32").unwrap(),
+            "stm32"
+        );
+        assert_eq!(
+            selected_device_type(Some("bad"), "esp32").unwrap_err(),
+            "device_type must be esp32, stm32, eeg8, or eeg32"
+        );
+        assert_eq!(
+            call(json!({"command": "connect", "endpoint": "esb://COM7", "device_type": "eeg8"}))["ok"],
+            false
+        );
+        assert_eq!(
+            call(json!({"command": "decode_frames", "device_type": "esp32", "transport": "esb"}))["ok"],
+            false
+        );
+        assert_eq!(
+            call(json!({"command": "decode_triggers", "device_type": "eeg8", "transport": "esb"}))
+                ["ok"],
+            false
+        );
+        assert_eq!(
+            call(json!({"command": "decode_frames", "transport": "usb"}))["ok"],
+            false
+        );
+    }
+
+    #[test]
+    fn esp32_config_accepts_optional_sample_rate_hz() {
+        let with_rate = json!({
+            "reference": 0, "mode": 1, "enabled_mask": 255, "bias_mask": 255,
+            "srb2_mask": 0, "gains": vec![24; 8], "sample_rate_hz": 500
+        });
+        let parsed: ConfigInput = serde_json::from_value(with_rate).unwrap();
+        assert_eq!(parsed.sample_rate_hz, Some(500));
+        let cfg = config_json(FrontendConfig::from(parsed), 500);
+        assert_eq!(cfg["sample_rate_hz"], 500);
+    }
+
+    #[test]
+    fn stm32_capabilities_serializes_table_revisions_as_array() {
+        let mut revisions = std::collections::BTreeMap::new();
+        revisions.insert(1u8, 42u32);
+        revisions.insert(2u8, 99u32);
+        let caps = Stm32Capabilities {
+            route: Route::Esb,
+            table_revisions: revisions,
+            sample_rates: vec![250, 500, 1000],
+            impedance_scan: true,
+            impedance_continuous: false,
+            live_loff: true,
+            battery_voltage: true,
+            sd_status: true,
+            sd_control: false,
+        };
+        let value = stm32_capabilities_json(&caps);
+        assert_eq!(value["route"], "esb");
+        assert_eq!(
+            value["table_revisions"],
+            json!([{"target": 1, "revision": 42}, {"target": 2, "revision": 99}])
+        );
+    }
+
+    #[test]
+    fn stm32_decode_reports_noise_and_bad_crc_without_valid_frames() {
+        let mut bytes = vec![11u8, 12, 13, 0xa5, 0x5a, 3, 1];
+        bytes.resize(3 + 128, 0);
+        bytes[3 + 125] = 4; // Valid layout, deliberately missing CRC.
+        for transport in ["serial", "esb"] {
+            let decoded = call(json!({
+                "command": "decode_frames", "device_type": "stm32",
+                "transport": transport, "bytes": bytes,
+            }));
+            let batch = &decoded["value"];
+            assert_eq!(batch["sequence"], json!([]));
+            assert_eq!(batch["crc_errors"], 1);
+            assert!(batch["sync_drop"].as_u64().unwrap() >= 3);
+        }
+    }
+
+    #[test]
+    fn decode_frames_stm32_and_triggers_json_generation() {
+        let decoded = call(json!({
+            "command": "decode_frames",
+            "device_type": "eeg32",
+            "transport": "serial",
+            "bytes": []
+        }));
+        assert_eq!(decoded["ok"], true);
+        assert_eq!(decoded["value"]["channel_count"], 32);
+        assert_eq!(decoded["value"]["status_bytes"], 12);
+        assert_eq!(decoded["value"]["sample_rate_hz"], 250);
+
+        let bad_gains = call(json!({
+            "command": "decode_frames",
+            "device_type": "stm32",
+            "gains": vec![24; 8],
+            "bytes": []
+        }));
+        assert_eq!(bad_gains["ok"], false);
+
+        let trig = triggers_json(
+            7,
+            &[omnibci_sdk::protocol::EegTrigger {
+                code: 12,
+                sequence: 3,
+                source_timestamp_ms: Some(100),
+                timing: None,
+            }],
+        );
+        assert_eq!(trig["generation"], "7");
+        assert_eq!(trig["events"][0]["generation"], "7");
+        assert_eq!(trig["events"][0]["code"], 12);
     }
 }

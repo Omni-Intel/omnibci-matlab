@@ -1,13 +1,13 @@
 # OmniBCI MATLAB SDK
 
-通过 Rust SDK 和 MEX 在 MATLAB 中配置 ADS1299 采集设备，读取脑电样本，发送串口触发码并接收 STM32 硬件事件。
+通过 Rust SDK 和 MEX 在 MATLAB 中配置 ADS1299 采集设备，读取脑电样本，发送串口触发码并接收 EEG-8 / EEG-32 硬件事件。当前 `omnibci-matlab` `0.4.0` 对齐 `omnibci-sdk` `0.6.1`（`2d815deee8029e26843a583b4406c66606439e8f`）。
 
 | 设备类型 | MATLAB 支持的连接方式 | 采样率 |
 | --- | --- | --- |
-| `"esp32"`（默认） | 八导，板端 USB CDC 或 BLE | 250 Hz |
-| `"stm32"` | 32 导，板端 USB CDC 或 E73 BLE 直连 | 默认 250 Hz。500 或 1000 Hz 请使用配套固件和板端 USB。 |
+| `"esp32"` / `"eeg8"`（默认） | EEG-8 V0/V1/V2，固件 0.x/2.x 及统一 3.x（ODDP/ODCP 2.0）；USB CDC（`serial://`）或 BLE（`ble://`，V5/V6 可选硬件事件） | 250 / 500 / 1000 Hz（V2 USB 在 3.x 固件下最高支持 2000 Hz；实际可用采样率通过 `board.capabilities()` 查询） |
+| `"stm32"` / `"eeg32"` | EEG-32 V1/V1.2，H563 Control V1 及 ODDP/ODCP 2.0（32.11.0）；板端 USB CDC（`serial://`）、E73 BLE（`ble://`）或搜索模式 ESB USB Dongle（`esb://PORT?board=<16-hex-id>`） | BLE 为 250 Hz；板端 USB CDC 和 ESB Dongle 支持 250 / 500 / 1000 Hz（实际可用采样率通过 `board.capabilities()` 查询） |
 
-MATLAB 绑定只接受 `serial://` 和 `ble://` 端点，不提供 ESB Dongle 接口。长时稳定性、掉线恢复、LOFF 关闭及 Linux/macOS 实机表现仍需单独验证。各次测试的适用范围见[验证记录](VALIDATION.md)。
+MATLAB 绑定接受 `serial://`、`ble://` 和 `esb://`（用于 EEG-32 ESB USB Dongle）端点。本绑定不暴露 `bridge64`、`emg-ch585` 及在线固件升级（live firmware update）接口。长时稳定性、掉线恢复、LOFF 关闭及 Linux/macOS 实机表现仍需单独验证。各次测试的适用范围见[验证记录](VALIDATION.md)。
 
 ## 安装
 
@@ -59,23 +59,28 @@ USB 连接需要串口访问权限；BLE 需要蓝牙适配器、BlueZ 服务和
 
 ## 连接和采集
 
-设备类型通过第三个位置参数显式选择：`connect(endpoint, timeout, deviceType)` 和 `discover(transport, timeout, deviceType)`；`deviceType` 为 `"esp32"`（默认）或 `"stm32"`。省略第三个参数时选择 ESP32。连接后 `board.DeviceType` 以只读属性返回所选后端。
+设备类型通过第三个位置参数显式选择：`connect(endpoint, timeout, deviceType)` 和 `discover(transport, timeout, deviceType)`；`deviceType` 支持 `"esp32"` / `"eeg8"`（默认）或 `"stm32"` / `"eeg32"`。省略第三个参数时选择 EEG-8（`"esp32"`）。连接后 `board.DeviceType` 以只读属性返回所选后端。
 
 ```matlab
-% ESP32 八导（默认 esp32）
+% EEG-8 八导（默认 esp32 / eeg8）
 ports = omnibci.Board.discover("serial")            % serial://... 字符串
-ble = omnibci.Board.discover("ble", 10)             % ESP32 BLE 结构
+ble = omnibci.Board.discover("ble", 10)             % BLE 结构，含 endpoint/peripheral_uuid/display_address
 board = omnibci.Board.connect("serial://COM5");     % 替换为设备端口
 cleanup = onCleanup(@() delete(board));
+caps = board.capabilities();                        % 查询固件能力与可用采样率
+board.enableTriggers(true);                         % V1/V2 需要接收硬件触发事件时在 start 前启用
 board.start();
 batch = board.read(2);     % 等待一批数据，超时 2 秒；不是采集 2 秒
+events = board.readTriggers();                      % 非阻塞读取硬件触发事件
 size(batch.eeg_uv)         % N x 8，微伏，single
 board.stop();
 board.close();
 ```
 
 ```matlab
-% STM32 32 导：板端 USB CDC 使用 serial://；BLE 使用 E73 扫描结果
+% EEG-32 32 导：板端 USB CDC 使用 serial://；BLE 使用 E73 扫描结果；ESB 使用 Dongle 搜索结果
+dongles = omnibci.Board.listDongles();              % 列出已连接的 ESB USB Dongle
+esbBoards = omnibci.Board.discover("esb", 5, "stm32"); % 或 omnibci.Board.discoverDongles(...)
 devices = omnibci.Board.discover("ble", 10, "stm32");
 if isempty(devices)
     error("未发现 STM32/E73 BLE 设备");
@@ -85,9 +90,10 @@ cleanup = onCleanup(@() delete(board));
 assert(board.DeviceType == "stm32");
 config = board.getConfig();        % mode/enabled_mask/bias_mask/loff_mask/gains
 config.gains = repmat(12, 1, 32);
-board.configure(config);
+board.configure(config);           % 默认超时 12 秒（适配 ODCP 2.0 配置事务）
 config = board.getConfig();
 assert(config.verified);
+status = board.sessionStatus();    % 查询当前会话状态与元数据
 board.start();
 batch = board.read(2);
 size(batch.eeg_uv)         % N x 32，微伏，single
@@ -96,7 +102,16 @@ board.stop();
 board.close();
 ```
 
-BLE 连接使用发现结果的 `endpoint`；当前 STM32/E73 固件广播名为 `OmniBCI-32CH`，SDK 也兼容旧名称 `OmniBCI32-BLE`。ESP32 和 STM32 使用不同 BLE 服务，`deviceType` 必须与发现时一致，不要把 MAC 地址当作 key。设备只允许一个控制进程连接。`connect` 等待配置确认。ESP32 的 `start` 等待进入流式采集；STM32 的 `start` 等待固件 START 确认（SDK 的 `Stm32Started` 结果），成功返回时首个样本不一定已经到达，随后用 `read` 取数据。连续采集时须循环 `read`，避免 SDK 队列溢出。超时、断线和缓冲溢出抛出 `omnibci:Device`。
+BLE 发现结果包含 `endpoint`、`peripheral_uuid` 和 `display_address` 等字段；连接时请使用 `endpoint`。当前 STM32/E73 固件广播名为 `OmniBCI-32CH`，SDK 也兼容旧名称 `OmniBCI32-BLE`。ESP32 和 STM32 使用不同 BLE 服务，`deviceType` 必须与发现时一致，不要把 MAC 地址当作 key。设备只允许一个控制进程连接。`connect` 等待配置确认，`configure` 默认超时为 12 秒以适配 ODCP 2.0。ESP32 的 `start` 等待进入流式采集；STM32 的 `start` 等待固件 START 确认（SDK 的 `Stm32Started` 结果），成功返回时首个样本不一定已经到达，随后用 `read` 取数据。连续采集时须循环 `read`，避免 SDK 队列溢出。超时、断线和缓冲溢出抛出 `omnibci:Device`。
+
+### 能力查询、触发、阻抗与 ESB Dongle
+
+- `board.capabilities()`：查询已连接设备的采样率列表、通道数、触发及协议能力。
+- `board.sessionStatus()`：查询当前会话的运行状态、计数器和组件元数据。
+- `board.enableTriggers(enable)` 与 `board.readTriggers()`：EEG-8（V1/V2 USB 与 BLE V6/V4）在 `start()` 前调用 `enableTriggers(true)` 后即可通过 `readTriggers()` 接收硬件触发事件；EEG-32 同样使用 `readTriggers()`。详见 [TRIGGER.md](TRIGGER.md)。
+- `board.setLeadOff(...)` 与 `board.scanImpedanceEsp32(...)`：控制导联脱落激励并支持 ESP32 阻抗扫描。扫描通道掩码为 1–255，串联电阻补偿为 0–1000 kΩ，传入 `[]` 使用设备配置对应的默认值。
+- `omnibci.Board.listDongles()`、`omnibci.Board.discoverDongles(...)` 与 `omnibci.Board.discover("esb", ...)`：枚举 ESB USB Dongle 并发现搜索模式下的 EEG-32 设备，返回 `esb://PORT?board=<16-hex-id>` 端点。每次发现或连接调用共用一个超时预算，超时后请求取消并拒绝迟到的探测结果。系统 USB 枚举和阻塞 I/O 可能延迟返回。
+- `omnibci.TriggerController.connect(port, timeout, baudRate)`：可选指定波特率；默认 `DEFAULT_BAUD_RATE`（`10000`，用于 STM32 / EEG-8-V2），EEG-8-V1 使用 `EEG8_V1_BAUD_RATE` / `ESP32_8CH_BAUD_RATE`（`1200`）。
 
 STM32 的 E73 BLE 路径要求实际 TX/RX 均为 2M、MTU 至少 153，并运行 E73 SPI 桥接固件；链路自检镜像不能完成 STM32 配置。STM32 固件须支持 32.0.5 系列的 AE/BE 完整配置事务，32.0.4 不兼容。
 
@@ -116,7 +131,7 @@ STM32 的 E73 BLE 路径要求实际 TX/RX 均为 2M、MTU 至少 153，并运�
 
 快照的 `metadata.stm32` / `metadata.e73` 分别给出组件的 `version`、`revision`、`dirty`、`state` 和 `protocol`；不可用时为空（JSON null）。顶层字段包括 `firmware`、`hardware`、`protocol`。`state` 使用 `Connecting`、`Ready`、`Starting`、`Streaming`、`Stopping`、`Closed`、`Faulted` 等 PascalCase 名称，计数器以十进制字符串返回以保留 uint64 精度。STM32 不提供 BLE 传输计数，快照的 `ble` 字段为空对象（不可用），而不是伪造的零值。
 
-离线 USB 帧仍用 `omnibci.decodeFrames(uint8(bytes), gains)` 解码，该函数只支持 ESP32 八导协议；不完整尾帧不跨调用保留。STM32 V3 的离线解码不在本版 MATLAB API 内。
+离线帧与触发事件解码使用 `omnibci.decodeFrames(uint8(bytes), gains, DeviceType=..., Transport=...)` 和 `omnibci.decodeTriggers(uint8(bytes), DeviceType=..., Transport=...)`，支持通过 Name-Value 参数指定 `DeviceType`（如 `"esp32"`/`"eeg8"`、`"stm32"`/`"eeg32"`）和 `Transport`（`"serial"`、`"ble"`、`"esb"`）；不完整尾帧不跨调用保留。EEG-32 的 `crc_errors` 统计 CRC 校验失败次数，`sync_drop` 统计重新同步时跳过的字节数。E73 BLE 包含外层封包及内层记录的校验失败，外层校验失败后会逐字节重新同步。
 
 ## API 帮助
 
@@ -125,8 +140,15 @@ help omnibci
 help omnibci.Board
 help omnibci.Board.connect
 help omnibci.Board.configure
+help omnibci.Board.capabilities
+help omnibci.Board.sessionStatus
+help omnibci.Board.enableTriggers
 help omnibci.Board.read
 help omnibci.Board.readTriggers
+help omnibci.Board.setLeadOff
+help omnibci.Board.scanImpedanceEsp32
+help omnibci.Board.listDongles
+help omnibci.Board.discoverDongles
 help omnibci.TriggerController
 help omnibci.TriggerController.connect
 help omnibci.decodeFrames

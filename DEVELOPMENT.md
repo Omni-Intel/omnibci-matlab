@@ -24,9 +24,10 @@ test_offline
 test_stm32_offline
 test_trigger_controller
 test_trigger_timing
+test_sdk_061_sync
 ```
 
-`build_omnibci` 执行 `cargo build --offline --locked --release --features mex`，将 MEX 复制到 `matlab/+omnibci/private`。绑定依赖以 `features = ["esp32", "e73-ble", "trigger"]` 引入 SDK；`e73-ble` 隐含 `stm32`。修改 Rust 桥接代码后重新构建；Windows 上连接设备或扫描 BLE 后，MEX 会驻留到进程结束，避免后台清理线程执行已卸载代码；替换二进制前必须退出并重启 MATLAB，`clear mex` 不能释放该模块。仅运行离线解码时可使用 `clear mex`。构建产物不纳入 Git。
+`build_omnibci` 执行 `cargo build --offline --locked --release --features mex`，支持通过环境变量 `CARGO_TARGET_DIR` 重定向 Cargo 构建目录，并将 MEX 复制到 `matlab/+omnibci/private`。打包脚本 `scripts/package_release.py` 同样支持 `CARGO_TARGET_DIR`，并提供 `--output-dir` 指定发布包输出目录。绑定依赖以 `features = ["esp32", "e73-ble", "trigger"]` 引入 SDK；`e73-ble` 隐含 `stm32`。修改 Rust 桥接代码后重新构建；Windows 上连接设备或扫描 BLE 后，MEX 会驻留到进程结束，避免后台清理线程执行已卸载代码；替换二进制前必须退出并重启 MATLAB，`clear mex` 不能释放该模块。仅运行离线解码时可使用 `clear mex`。构建产物不纳入 Git。
 
 ## 验证
 
@@ -37,12 +38,13 @@ cargo test --locked
 cargo clippy --locked -- -D warnings
 ```
 
-MATLAB 的 `test_offline` 覆盖 MEX 调用、版本查询、空批次、八导帧 CRC、符号扩展、增益缩放和无效 endpoint 拒绝。`test_stm32_offline` 只检查版本和 SDK revision、八导离线解码兼容性以及设备类型/endpoint 拒绝；它不打开串口或 BLE，因此不能验证 STM32 的 32 导数据或 12 字节状态。Rust 单元测试另外覆盖 STM32 配置与设备类型配对校验、ESP32 配置拒绝 STM32 专有字段、元数据组件字段、32 导批次的 12 个状态字节序列化、批次形状校验，以及 close 清理时 `Stm32Stopped(Err)`/`Event::Error` 的保留、`send_before` 在过期截止时间先尝试非阻塞入队、以及最终 Shutdown 升级等语义。以上均为软件测试，不构成 STM32/E73 实机验证。
+MATLAB 的 `test_offline` 覆盖 MEX 调用、版本查询、空批次、八导帧 CRC、符号扩展、增益缩放和无效 endpoint 拒绝。`test_stm32_offline` 检查版本和 SDK revision、八导离线解码兼容性以及设备类型/endpoint 拒绝。`test_sdk_061_sync` 覆盖 SDK 0.6.1 同步后的新增接口、设备别名、ESB 端点校验、触发波特率常量及带 `DeviceType`/`Transport` 的离线解码。以上均不打开串口或 BLE，因此不能替代实机验证。Rust 单元测试另外覆盖 STM32 配置与设备类型配对校验、ESP32 配置拒绝 STM32 专有字段、元数据组件字段、32 导批次的 12 个状态字节序列化、批次形状校验，以及 close 清理时 `Stm32Stopped(Err)`/`Event::Error` 的保留、`send_before` 在过期截止时间先尝试非阻塞入队、以及最终 Shutdown 升级等语义。以上均为软件测试，不构成 STM32/E73 实机验证。
 
 安装诊断须使用独立 MATLAB 进程，避免已加载的 `omnibci.Board` 干扰隔离测试：
 
 ```sh
 matlab -batch "addpath(fullfile(pwd, 'tests')); test_installation"
+matlab -batch "addpath(fullfile(pwd, 'tests')); test_impedance_scan"
 ```
 
 硬件测试前关闭占用设备的程序，在已添加 `matlab` 和 `tests` 路径的 MATLAB 中运行：
@@ -57,9 +59,10 @@ test_hardware("ble")  % 扫描名为 OmniBCI 的 ESP32 设备
 ## Serial trigger dispatch
 
 ```matlab
+% Default 10000 baud (STM32 / EEG-8-V2); pass 1200 (EEG8_V1_BAUD_RATE) for EEG-8-V1
 trigger = omnibci.TriggerController.connect("COM23", 1);
 cleanup = onCleanup(@() delete(trigger));
-trigger.send(7); % integer code 0..255; Rust SDK 10000 baud 8N1 protocol
+trigger.send(7); % integer code 0..255; 8N1 protocol (10000 baud default, 1200 for EEG-8-V1)
 trigger.close();
 ```
 
