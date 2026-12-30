@@ -151,6 +151,10 @@ batch = board.read(2);
 ioSignal = batch.eeg_uv(:, batch.montage.channelIndex("IO"));
 ```
 
+`resolveMontage` 的设备类型可用 `eeg32`（`stm32`）或 `eeg8`（`esp32`）。`resolveMontage` 和 `Board.setMontage` 接受非空的单个 ID 或标量结构体。缺失值、字符串数组和空白 ID 会触发 `omnibci:Montage`。
+
+`Board` 和 `Montage` 的 `indicesByKind` 忽略大小写和首尾空白。支持 `EEG`、`EOG`、`EMG`、`ECG`、`AUX`、`BIPOLAR`、`NC`、`UNKNOWN`。合法类型没有匹配通道时返回空数组，未支持的类型触发 `omnibci:Montage`。每个 `m.markers` 元素都含 `pos` 和 `note` 字段，未提供的字段取值为 `[]`。
+
 ## API 帮助
 
 ```matlab

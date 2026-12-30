@@ -604,9 +604,9 @@ fn resolve_topology(
 ) -> Result<DeviceTopology, String> {
     let key = topology.or(device_type).unwrap_or("stm32");
     match key.trim().to_ascii_lowercase().as_str() {
-        "stm32" => Ok(DeviceTopology::stm32()),
+        "stm32" | "eeg32" => Ok(DeviceTopology::stm32()),
         "e73_ble_32" => Ok(DeviceTopology::e73_ble_32()),
-        "esp32" => Ok(DeviceTopology::esp32()),
+        "esp32" | "eeg8" => Ok(DeviceTopology::esp32()),
         "emg" | "emg_8ch" => Ok(DeviceTopology::emg_8ch()),
         "bridge64_port_a" => Ok(DeviceTopology::bridge64(BridgeBoards::A)),
         "bridge64_port_b" => Ok(DeviceTopology::bridge64(BridgeBoards::B)),
@@ -1484,6 +1484,28 @@ mod tests {
         let mut samples = stm32_samples();
         samples.frames[0].raw_counts = None;
         assert!(samples_json(&samples, 32, 12, None).is_err());
+    }
+
+    #[test]
+    fn montage_topology_aliases_preserve_layout_and_compatibility() {
+        for (alias, canonical, selection) in [
+            (" EEG32 ", "stm32", "easycap-32ch-a71-20261125"),
+            ("eeg8", "esp32", "raw"),
+        ] {
+            let resolve = |topology: &str| {
+                call(json!({
+                    "command": "resolve_montage", "topology": topology, "selection": selection
+                }))
+            };
+            let result = resolve(alias);
+            assert_eq!(result["ok"], true);
+            assert_eq!(result["value"], resolve(canonical)["value"]);
+        }
+        let incompatible = call(json!({
+            "command": "resolve_montage", "topology": "eeg8",
+            "selection": "easycap-32ch-a71-20261125"
+        }));
+        assert_eq!(incompatible["ok"], false);
     }
 
     #[test]

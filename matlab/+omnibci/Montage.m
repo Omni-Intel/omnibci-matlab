@@ -66,17 +66,18 @@ classdef Montage
             end
             if isfield(data, 'markers') && ~isempty(data.markers)
                 markers = data.markers;
-                if iscell(markers)
-                    % Optional pos/note fields differ across marker objects.
-                    for k = 1:numel(markers)
-                        item = markers{k};
-                        if ~isfield(item, 'pos'), item.pos = []; end
-                        if ~isfield(item, 'note'), item.note = []; end
-                        markers{k} = orderfields(item);
-                    end
-                    markers = [markers{:}];
+                % jsondecode returns structs for homogeneous marker lists
+                % and cells when individual markers omit different fields.
+                if isstruct(markers)
+                    markers = num2cell(markers);
                 end
-                obj.markers = reshape(markers, 1, []);
+                for k = 1:numel(markers)
+                    item = markers{k};
+                    if ~isfield(item, 'pos'), item.pos = []; end
+                    if ~isfield(item, 'note'), item.note = []; end
+                    markers{k} = orderfields(item);
+                end
+                obj.markers = reshape([markers{:}], 1, []);
             end
             if isfield(data, 'channel_names') && ~isempty(data.channel_names)
                 obj.channel_names = reshape(string(data.channel_names), 1, []);
@@ -153,11 +154,12 @@ classdef Montage
             %   COLS = M.indicesByKind(KIND) returns a 1-by-K double row
             %   vector of 1-based column indices whose kind matches KIND
             %   (case-insensitive, e.g. "EEG", "EOG", "EMG").
+            %   Unsupported kinds raise omnibci:Montage.
             arguments
                 obj (1,1) omnibci.Montage
                 kind (1,1) string
             end
-            target = strtrim(kind);
+            target = normalizeSignalKind(kind);
             cols = double.empty(1, 0);
             for k = 1:numel(obj.channels)
                 if strcmpi(string(obj.channels(k).kind), target)

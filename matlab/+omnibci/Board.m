@@ -272,7 +272,7 @@ classdef Board < handle
         end
         function configure(obj, config, timeout)
             %CONFIGURE Apply device settings and verify hardware acknowledgement.
-            %   B.configure(C) applies scalar struct C with a 5-second
+            %   B.configure(C) applies scalar struct C with a 12-second
             %   timeout. B.configure(C, TIMEOUT) sets a finite timeout in
             %   seconds, with 0 < TIMEOUT <= 60. The board must be Ready.
             %
@@ -507,14 +507,7 @@ classdef Board < handle
                 obj (1,1) omnibci.Board
                 selection
             end
-            if isstring(selection) || ischar(selection)
-                sel = char(string(selection));
-            elseif isstruct(selection) && isscalar(selection)
-                sel = selection;
-            else
-                error('omnibci:Montage', ...
-                    'selection must be a montage ID string or scalar specification struct.');
-            end
+            sel = normalizeMontageSelection(selection);
             raw = native(struct('command', 'set_montage', ...
                 'handle', obj.requireOpen(), ...
                 'selection', sel));
@@ -587,13 +580,14 @@ classdef Board < handle
             %INDICESBYKIND Return 1-based column indices matching signal KIND.
             %   COLS = B.indicesByKind(KIND) returns a 1-by-K double row
             %   vector of 1-based column indices for KIND (e.g. "EEG",
-            %   "EOG", "EMG").
+            %   "EOG", "EMG"). Unsupported kinds raise omnibci:Montage.
             %
             %   See also omnibci.Board.channelIndex, omnibci.Montage.
             arguments
                 obj (1,1) omnibci.Board
                 kind (1,1) string
             end
+            kind = normalizeSignalKind(kind);
             res = native(struct('command', 'indices_by_kind', ...
                 'handle', obj.requireOpen(), ...
                 'kind', char(kind)));

@@ -4,6 +4,13 @@
 
 ## 构建与离线检查
 
+2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`38558d1`）。Montage 复验通过，未连接硬件。
+
+- Rust 26 项测试、格式检查、默认及 MEX 两组严格 Clippy 通过，发布版 MEX 构建成功。
+- 真实 MEX 通过 `test_montage_offline`、`test_stm32_offline`、`test_offline`、`test_trigger_controller`、`test_trigger_timing` 和 `test_sdk_061_sync`。新增用例覆盖 `eeg8` / `eeg32` 别名、非法选择值、未知类型与合法空结果的区别，以及单个和多个标记缺少可选字段时的返回结构。
+- 独立进程运行 `test_montage_board`、`test_impedance_scan` 和 `test_installation` 均通过。模拟网关验证切换到 `raw` 后旧批次仍将 `IO` 映射到第 18 列，原始计数及样本序号 `9007199254740993` 保持精确。
+- Windows x64 ZIP 解压后通过 `omnibci.selftest()`，绑定版本和 SDK 提交与预期一致。用 `eeg32` 解析 EasyCap，`EOG` 和 `IO` 均指向第 18 列。
+
 2026-12-30，Windows x64、MATLAB R2023a，绑定 `0.4.0`、SDK `0.6.1`（`2d815de`）审查修复后复验。重新构建 MEX，21 项 Rust 测试、格式检查、默认及 MEX 两组严格 Clippy 均通过。下列原有 MATLAB 离线测试和新增的独立进程 `test_impedance_scan` 均通过，Windows ZIP 解压自检与版本核对通过。回归测试覆盖 STM32 串口和 ESB 的噪声与坏帧统计、E73 BLE 内外层 CRC、模拟阻抗扫描的参数边界和零值保留，以及 ESB 探测取消。未连接硬件，未测量操作系统阻塞时的返回延迟。
 
 2026-12-30，Windows MATLAB R2023a，`omnibci-matlab` `0.4.0` 与 `omnibci-sdk` `0.6.1`（`2d815deee8029e26843a583b4406c66606439e8f`）。本条记录为纯软件/离线构建与验证（未连接物理硬件）：Windows MATLAB R2023a MEX 重新构建成功；18 项 Rust 单元测试、`cargo fmt --check` 与严格 Clippy（含 `--features mex`）均通过；MATLAB `test_offline`、`test_stm32_offline`、`test_trigger_controller`、`test_trigger_timing`、`test_sdk_061_sync`、独立进程 `test_installation` 以及 `windows-x64` 发布 ZIP 解压后的 `omnibci.selftest()` 与版本核对均通过。

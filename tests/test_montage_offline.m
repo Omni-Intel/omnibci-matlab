@@ -37,6 +37,18 @@ assert(m.channels(18).column == 18 && m.channels(18).Index0 == 17);
 assert(m.channelIndexByPhysical(18) == 18);
 assert(isequal(m.indicesByKind("EOG"), 18));
 assert(numel(m.indicesByKind("EEG")) == 31);
+assert(isequal(m.indicesByKind(" eOg "), 18));
+assert(isequal(size(m.indicesByKind("EMG")), [1 0]));
+for kind = ["FOO", "", string(missing), "b" + string(char(305)) + "polar"]
+    expectMontageError(@() m.indicesByKind(kind));
+end
+for item = {["raw", "auto"], string(missing), "", "  ", ['abc';'def'], struct([])}
+    expectMontageError(@() omnibci.resolveMontage(item{1}));
+end
+byAlias = omnibci.resolveMontage('easycap-32ch-a71-20261125', " EEG32 ");
+assert(isequal(byAlias.channel_names, m.channel_names));
+raw8 = omnibci.resolveMontage('raw', "eeg8");
+assert(numel(raw8.channels) == 8 && raw8.channelIndex("CH8") == 8);
 
 % Verify custom TOML parsing and resolution onto ESP32 8-channel topology.
 tomlText = sprintf([ ...
@@ -63,11 +75,19 @@ one = omnibci.resolveMontage(singleSpec);
 assert(one.channelIndex("Cz") == 1 && one.channelIndex("CH2") == 2);
 assert(numel(one.markers) == 1 && strcmp(one.markers(1).electrode, 'FCz'));
 
+assert(isempty(one.markers(1).pos) && isempty(one.markers(1).note));
+pairText = strrep(singleText, 'electrode="FCz"}]', ...
+    'electrode="FCz"},{role="BIAS",electrode="AFz"}]');
+pair = omnibci.resolveMontage(omnibci.parseMontageToml(pairText));
+assert(isequal(size(pair.markers), [1 2]));
+assert(all(arrayfun(@(x) isempty(x.pos) && isempty(x.note), pair.markers)));
+
 mixedText = strrep(singleText, 'electrode="FCz"}]', ...
     'electrode="FCz",note="ref"},{role="BIAS",electrode="AFz",pos={x=0.0,y=0.5}}]');
 mixed = omnibci.resolveMontage(omnibci.parseMontageToml(mixedText));
 assert(isstruct(mixed.markers) && numel(mixed.markers) == 2);
 assert(isempty(mixed.markers(1).pos) && mixed.markers(2).pos.y == 0.5);
+assert(strcmp(mixed.markers(1).note, 'ref') && isempty(mixed.markers(2).note));
 
 customSpec = omnibci.parseMontageToml(tomlText);
 assert(strcmp(customSpec.montage.id, 'custom-8ch'));
